@@ -16,7 +16,7 @@ const TURN_MS = 350;
 
 const material = (color: number) => new THREE.MeshLambertMaterial({ color, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
 const leafMaterials = { plain: material(0xe3e6e8), brick: material(0xc08872), hebel: material(0xd4d3c6), timber: material(0xe3e6e8) };
-const materials = { roof: material(0x7d878f), slab: material(0xb9c0c5), planWall: new THREE.MeshBasicMaterial({ color: 0x7f8b93, transparent: true, opacity: 0.4 }), planWindow: new THREE.MeshBasicMaterial({ color: 0x5aa2cf, transparent: true, opacity: 0.35 }), planSlab: new THREE.MeshBasicMaterial({ color: 0xffffff }), selected: material(0xd9604c) };
+const materials = { roof: material(0x7d878f), slab: material(0xb9c0c5), timberFloor: material(0xc99a5e), planWall: new THREE.MeshBasicMaterial({ color: 0x7f8b93, transparent: true, opacity: 0.4 }), planWindow: new THREE.MeshBasicMaterial({ color: 0x5aa2cf, transparent: true, opacity: 0.35 }), planSlab: new THREE.MeshBasicMaterial({ color: 0xffffff }), planTimber: new THREE.MeshBasicMaterial({ color: 0xf1e0c4 }), selected: material(0xd9604c) };
 // The openings themselves: not seen until picked, but there to be clicked on.
 const paneMaterial = new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide });
 const pickedPane = new THREE.MeshBasicMaterial({ color: 0xd9604c, transparent: true, opacity: 0.35, side: THREE.DoubleSide, depthWrite: false });
@@ -79,6 +79,10 @@ export class HouseView {
   private scene = new THREE.Scene();
   private persp = new THREE.PerspectiveCamera(40, 1, 0.1, 500);
   private ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 500);
+  /** straight on to one side of the house, as on an elevation: it is put where the 3D camera is each time */
+  private flat = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 500);
+  /** the side the house is seen straight on from, until it is turned */
+  private straight: THREE.Vector3 | null = null;
   private orbit: OrbitControls;
   private pan: OrbitControls;
   private groups: Record<Part, THREE.Group> = { walls: new THREE.Group(), roof: new THREE.Group(), slab: new THREE.Group(), grid: new THREE.Group() };
@@ -185,7 +189,7 @@ export class HouseView {
       shape.holes = holes.map((l) => new THREE.Path(flat(l)));
       const solid = new THREE.ExtrudeGeometry(shape, { depth: s.thickness * MM, bevelEnabled: false });
       solid.translate(0, 0, (top - s.thickness) * MM);
-      this.add('slab', s.id, solid, materials.slab, s.floor);
+      this.add('slab', s.id, solid, s.timber ? materials.timberFloor : materials.slab, s.floor);
     }
   }
 
@@ -276,9 +280,11 @@ export class HouseView {
     this.paint();
   }
 
-  /** Look at the whole house from a direction. The camera swings round to it unless told not to. */
+  /** Look at the whole house from a direction, straight on from a side. The camera swings round to it unless told not to. */
   look(from: THREE.Vector3, swing = true) {
     this.stop();
+    this.straight = null;
+    const side = from.toArray().filter((v) => v).length === 1 ? from.clone().normalize() : null;
     const { centre, radius } = this.bounds();
     const half = THREE.MathUtils.degToRad(this.persp.fov / 2);
     const narrow = Math.min(half, Math.atan(Math.tan(half) * this.persp.aspect));
@@ -292,6 +298,7 @@ export class HouseView {
     const round = THREE.MathUtils.euclideanModulo(end.theta - start.theta + Math.PI, 2 * Math.PI) - Math.PI;
     const step = (k: number) => {
       const mix = (a: number, b: number) => a + (b - a) * k;
+      if (k === 1) this.straight = side;
       this.orbit.target.lerpVectors(startAt, centre, k);
       this.put(new THREE.Spherical(mix(start.radius, end.radius), mix(start.phi, end.phi), start.theta + round * k));
     };
@@ -313,7 +320,7 @@ export class HouseView {
   /** Zoom to the whole house, keeping the direction it is seen from. */
   fit() {
     if (this.tab === 'plan') this.fitPlan();
-    else this.look(this.persp.position.clone().sub(this.orbit.target), false);
+    else this.look(this.straight ?? this.persp.position.clone().sub(this.orbit.target), false);
   }
 
   /** Turn the house by a drag on the cube. */
@@ -397,7 +404,7 @@ export class HouseView {
       g.visible = this.shown[part] && !(part === 'roof' && this.tab === 'plan');
       // nor is the wall over a door or window: there the plan shows an opening
       for (const o of g.children) o.visible = !(this.tab === 'plan' && o.userData.at === 'over');
-      for (const o of g.children) if (o instanceof THREE.Mesh) o.material = o.userData.id === this.selected ? materials.selected : this.tab === 'plan' && part === 'walls' ? (o.userData.at ? materials.planWindow : materials.planWall) : this.tab === 'plan' && part === 'slab' ? materials.planSlab : o.userData.base;
+      for (const o of g.children) if (o instanceof THREE.Mesh) o.material = o.userData.id === this.selected ? materials.selected : this.tab === 'plan' && part === 'walls' ? (o.userData.at ? materials.planWindow : materials.planWall) : this.tab === 'plan' && part === 'slab' ? (o.userData.base === materials.timberFloor ? materials.planTimber : materials.planSlab) : o.userData.base;
     }
     this.ruler.visible = this.mark === 'distance' || (this.mark === 'fall' && this.groups.roof.visible);
     this.panes.visible = this.groups.walls.visible;
@@ -412,7 +419,7 @@ export class HouseView {
     this.cut.clear();
     const s = this.tab === '3d' ? this.section : null;
     const planes = s ? [clipPlane(s)] : [];
-    for (const m of [...Object.values(leafMaterials), materials.roof, materials.slab, materials.selected, pickedPane, edgeMaterial]) m.clippingPlanes = planes;
+    for (const m of [...Object.values(leafMaterials), materials.roof, materials.slab, materials.timberFloor, materials.selected, pickedPane, edgeMaterial]) m.clippingPlanes = planes;
     this.ruler.material.clippingPlanes = this.mark === 'fall' ? planes : [];
     if (!s) return;
     for (const g of [this.groups.walls, this.groups.roof, this.groups.slab]) {
@@ -440,7 +447,24 @@ export class HouseView {
     return this.ray(e).intersectObjects(meshes, false).find((h) => !plane || plane.distanceToPoint(h.point) >= 0)?.object.userData.id ?? null;
   }
 
-  private camera = () => (this.tab === '3d' ? this.persp : this.ortho);
+  private camera(): THREE.Camera {
+    if (this.tab !== '3d') return this.ortho;
+    const way = this.persp.position.clone().sub(this.orbit.target);
+    const far = way.length();
+    way.normalize();
+    // turned by the mouse, it is seen with depth again
+    if (this.straight && way.distanceTo(this.straight) > 1e-3) this.straight = null;
+    if (!this.straight) return this.persp;
+    // the same size as with depth, at the point looked at; far enough back to have nothing behind it
+    const high = far * Math.tan(THREE.MathUtils.degToRad(this.persp.fov / 2));
+    const wide = high * this.persp.aspect;
+    Object.assign(this.flat, { left: -wide, right: wide, top: high, bottom: -high });
+    this.flat.quaternion.copy(this.persp.quaternion);
+    this.flat.position.copy(this.orbit.target).addScaledVector(way, 250);
+    this.flat.updateProjectionMatrix();
+    this.flat.updateMatrixWorld();
+    return this.flat;
+  }
 
   private resize() {
     const { clientWidth: w, clientHeight: h } = this.host;

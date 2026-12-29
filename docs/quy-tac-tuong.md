@@ -125,6 +125,9 @@ Mỗi khoảng trống trên đường tường được xét lần lượt từ
 
 1. Text trên layer `GENERIC-OPENING`, ví dụ `W1, 1.0H, 1.2W`: tên W1, cao 1000, rộng 1200. Số tính bằng mét.
    Text chỉ có một con số từ 450 tới 6500, ví dụ `820`: cửa đi không tên, rộng 820 mm. App báo lại số cửa đọc kiểu này.
+   Kiểu ký hiệu tên ở trên, số ngay dưới tên, số viết xoay 90° bên cạnh: `W07`, `1810`, `1200` là cửa W07, rộng 1810,
+   cao 1200. `SILL @1000` gần đó là đáy cửa cao 1000 so với mặt sàn, nên đỉnh cửa ở 2200. Mỗi `SILL` đi với cửa sổ
+   gần nhất. Có cả sill và chiều cao trong text thì ưu tiên text, elevation lệch quá 50 thì app báo lại.
 2. Bảng `DOOR SCHEDULE` hoặc `OPENING SCHEDULE`, tra theo tên cửa (`W1`, `D02`, `SD01`, `GD1`).
 3. Cỡ ghi trong tên block, ví dụ `820 x 2400`.
 4. Số mặc định, ghi "assumed": cửa đi bệ 0, đỉnh 2100; cửa sổ bệ 900, đỉnh 2100.
@@ -165,6 +168,8 @@ Mỗi khoảng trống trên đường tường được xét lần lượt từ
   để điền số đúng.
 - Khoảng trống không có text hay block cửa: app hỏi riêng từng chỗ có phải cửa không. `Yes` thì thành `Door` như các
   cửa khác, chỉnh loại, kích thước, vị trí như nhau. `No` thì bỏ cửa, chỗ đó để trống tới đỉnh tường.
+- Bề rộng trong text khác bề rộng trên bản vẽ: app hỏi riêng từng cửa. `Yes` thì dựng theo bản vẽ, `No` thì bỏ cửa và
+  lấp chỗ đó thành tường.
 - Cửa, cửa sổ chọn `No` thì có nút để chọn từng cái và sửa kích thước hay vị trí.
 - Bấm `Save` ở cuối danh sách thì app mới nhớ câu trả lời và dựng lại model và bản vẽ.
 - Câu trả lời được nhớ theo tên file và lưu trong dự án.

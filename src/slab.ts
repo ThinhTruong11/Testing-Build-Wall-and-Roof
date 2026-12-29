@@ -399,7 +399,7 @@ export function readSlabs(d: Drawing, local: (p: P2) => P2, walls: Wall[], openi
       // a top set by hand has its level with it
       rl: changed && floorRl !== null ? Math.round((floorRl + top / 1000) * 1000) / 1000 : rlOf(z),
       thicknessAssumed: given.slabThickness === undefined && given.thick?.[placeOf(z)] === undefined,
-      place: placeOf(z), step, above: { name: main && base ? id(base) : 'the floor', rl: floorRl },
+      timber: given.timber?.[placeOf(z)] ?? false, place: placeOf(z), step, above: { name: main && base ? id(base) : 'the floor', rl: floorRl },
       parts: [...join(z.areas.filter((a) => !low.includes(a))).map((p) => ({ ...p, top: level })), ...(low.length ? join(low).map((p) => ({ ...p, top: level - depth })) : [])],
       rebate: low.length ? { width: Math.max(...widths), depth, assumed: given.rebateDepth === undefined } : null,
     };

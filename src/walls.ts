@@ -701,8 +701,11 @@ export function readWalls(d: Drawing, choice: LayerChoice, given: Given = {}): H
   // all told so far is about the walls
   const aboutWalls = [...notes];
   const aboutOpenings = new Map<Note, Place[]>();
-  const decided = findOpenings(d, order.map((w) => strip(w)), places, facing, local, unit, height, notes, given, aboutOpenings, views);
+  const all = findOpenings(d, order.map((w) => strip(w)), places, facing, local, unit, height, notes, given, aboutOpenings, views);
   const at = ({ place: p }: { place: Place }) => spot(order[p.wall].dir, (p.t0 + p.t1) / 2, (p.lo + p.hi) / 2);
+  // those that are wall, says the user, are part of the wall from here on
+  const filled = all.filter((o) => o.filled).map((o) => o.place);
+  const decided = all.filter((o) => !o.filled);
   decided.sort((a, b) => Math.round((at(a)[1] - at(b)[1]) / 100) || at(a)[0] - at(b)[0]);
   /** What is next to an opening on one side of it. The wall ends are added once the walls are built. */
   const beside = (p: Place, k: 0 | 1): Side => {
@@ -712,7 +715,7 @@ export function readWalls(d: Drawing, choice: LayerChoice, given: Given = {}): H
     // to the end of the line of wall, over the openings in it, but not on into another kind of wall
     const line = [
       ...found.filter((w) => w.dir === me.dir && w.lo < p.hi && w.hi > p.lo).map((w) => ({ t0: w.t0 - w.reach[0], t1: w.t1 + w.reach[1], lo: w.lo, hi: w.hi, stopped: w.joined[k] })),
-      ...decided.map((o) => o.place).filter((o) => order[o.wall].dir === me.dir && o.lo < p.hi && o.hi > p.lo).map((o) => ({ ...o, stopped: false })),
+      ...[...decided.map((o) => o.place), ...filled].filter((o) => order[o.wall].dir === me.dir && o.lo < p.hi && o.hi > p.lo).map((o) => ({ ...o, stopped: false })),
     ];
     let [end, stopped, faceLo, faceHi] = [start, true, NaN, NaN];
     for (;;) {
@@ -750,17 +753,22 @@ export function readWalls(d: Drawing, choice: LayerChoice, given: Given = {}): H
     return { corner, room: Math.min(wallEnd, ...faces.map((f) => f.d)), face: spot(me.dir, start, face.c), others, ends: [] };
   };
   const unnamed: Record<string, number> = {};
-  const openings = decided.map(({ place, kind, name, sill, head, assumed, from }, i): Opening => {
+  /** the wall that would stand in an opening */
+  const solidIn = (place: Place) => {
     const w = order[place.wall];
     const g = gapAt.get(place);
-    const solid = w.skins.map((s) => {
+    return w.skins.map((s) => {
       const near: Stop = g && !g.end ? stopAt(w, g.far) : (c) => (g ? place.t0 : Math.max(place.t0, endOf(w, s, 0)(c)));
       const far: Stop = g?.end ? stopAt(w, g.far) : (c) => (g ? place.t1 : Math.min(place.t1, endOf(w, s, 1)(c)));
       return toLeaf(w, s, near, far, 0, height);
     });
+  };
+  const openings = decided.map(({ place, kind, shown: name, sill, head, assumed, from }, i): Opening => {
+    const w = order[place.wall];
+    const solid = solidIn(place);
     const label = { window: 'Window', door: 'Door', doorway: 'Doorway', gap: 'Gap' }[kind];
     const id = `${label} ${name ?? (unnamed[kind] = (unnamed[kind] ?? 0) + 1)}`;
-    return { id: decided.slice(0, i).some((o) => name && o.name === name) ? `${id} (${i + 1})` : id, kind, name, width: place.t1 - place.t0, sill, head, assumed, from, solid, leaves: wallAround(solid, sill, head),
+    return { id: decided.slice(0, i).some((o) => name && o.shown === name) ? `${id} (${i + 1})` : id, kind, name, width: place.t1 - place.t0, sill, head, assumed, from, solid, leaves: wallAround(solid, sill, head),
       wall: `Wall ${place.wall + 1}`, within: place.as !== 'gap', u: w.dir.u, sides: [beside(place, 0), beside(place, 1)], shift: 0, filler: [] };
   });
   const cutsIn = (w: Found) => decided.filter((o) => o.place.as !== 'gap' && order[o.place.wall] === w).map((o) => o.place);
@@ -777,6 +785,21 @@ export function readWalls(d: Drawing, choice: LayerChoice, given: Given = {}): H
     check: length(w) < SHORT && !w.joined[0] && !w.joined[1] && !inLine(w),
   }));
 
+  // An opening inside a wall is only not cut out. One between walls is filled: the wall beside it runs on.
+  const meets = (a: Leaf['stations'][number], b: Leaf['stations'][number]) => ([['p', 'p'], ['q', 'q']] as const).every(([m, n]) => Math.hypot(a[m][0] - b[n][0], a[m][1] - b[n][1]) < TOL);
+  for (const place of filled) {
+    if (place.as !== 'gap') continue;
+    const wall = walls[place.wall];
+    for (const leaf of solidIn(place)) {
+      const same = wall.leaves.filter((l) => l.material === leaf.material && l.base === leaf.base);
+      const [before, after] = [same.find((l) => meets(l.stations[l.stations.length - 1], leaf.stations[0])), same.find((l) => meets(l.stations[0], leaf.stations[leaf.stations.length - 1]))];
+      if (before) before.stations[before.stations.length - 1] = leaf.stations[leaf.stations.length - 1];
+      else if (after) after.stations[0] = leaf.stations[0];
+      else wall.leaves.push(leaf);
+    }
+    wall.length += place.t1 - place.t0;
+  }
+
   decided.forEach(({ place: p }, i) => openings[i].sides.forEach((side, k) => {
     const { dir } = order[p.wall];
     walls.forEach((w, wall) => {
@@ -791,7 +814,7 @@ export function readWalls(d: Drawing, choice: LayerChoice, given: Given = {}): H
   }));
 
   for (const n of aboutWalls) n.on = walls.map((w) => w.id);
-  for (const [n, on] of aboutOpenings) n.on = openings.filter((_, i) => on.includes(decided[i].place)).map((o) => o.id);
+  for (const [n, on] of aboutOpenings) n.on = [...openings.filter((_, i) => on.includes(decided[i].place)).map((o) => o.id), ...filled.filter((p) => on.includes(p)).map((p) => walls[p.wall].id)];
   const checks = walls.filter((w) => w.check && w.leaves.length);
   for (const w of checks) {
     const { stations: [a, b] } = w.leaves[0];

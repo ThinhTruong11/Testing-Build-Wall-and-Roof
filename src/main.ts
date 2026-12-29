@@ -278,8 +278,13 @@ function slabForm(s: Slab): HTMLElement[] {
     return field(label, input, unit);
   };
   const limit = step?.startsWith('house') ? 5000 : 2000;
+  const made = document.createElement('select');
+  made.id = 'slab-material';
+  made.append(new Option('Concrete', 'concrete', false, !s.timber), new Option('Timber', 'timber', false, s.timber));
+  made.addEventListener('change', () => setTimeout(() => changeSlab('timber', s.place, made.value === 'timber' || undefined)));
   return [
     ...rows([['Type', s.kind === 'house' ? 'House slab' : 'Outdoor slab'], ['Area', m2(slabArea([s]))]]),
+    ...(doc?.read ? field('Material', made) : []),
     ...box(`Thickness${s.thicknessAssumed ? ' (assumed)' : ''}`, 'slab-thickness', String(s.thickness), 'mm', { min: '50', max: '1000', step: '10' }, (v) => changeSlab('thick', s.place, v)),
     ...(step ? box(`Top, below ${name}`, 'slab-top', String(-top || 0), 'mm', { min: String(-limit), max: String(limit), step: '5' }, (v) => changeSlab('steps', step, v)) : rows([['Top', 'At the floor']])),
     // the level and the top go together, so one is changed with the other
@@ -292,11 +297,11 @@ function slabForm(s: Slab): HTMLElement[] {
   ];
 }
 
-/** A number changed by hand on a slab. It is kept with the answers to the notes, so both show the same. */
-function changeSlab(key: 'thick' | 'steps' | 'rls', place: string, v: number | undefined) {
+/** Something changed by hand on a slab; undefined goes back to how it was read. It is kept with the answers to the notes, so both show the same. */
+function changeSlab<K extends 'thick' | 'steps' | 'rls' | 'timber'>(key: K, place: string, v: (K extends 'timber' ? boolean : number) | undefined) {
   const put = (given: Given) => {
-    const { [place]: _, ...others } = given[key] ?? {};
-    given[key] = v === undefined ? others : { ...others, [place]: v };
+    const { [place]: _, ...others }: Record<string, unknown> = given[key] ?? {};
+    Object.assign(given, { [key]: v === undefined ? others : { ...others, [place]: v } });
   };
   const next = structuredClone(checks.given);
   put(next);
@@ -468,9 +473,9 @@ let lit: string | null = null;
 const noteKey = ({ text, ask }: Note) => (!ask ? text : 'place' in ask ? `${ask.key} ${ask.place}` : ask.key);
 
 /** the ones answered with a yes or no that changes the model */
-type YesNo = Extract<Ask, { key: 'pieces' | 'doors' }>;
+type YesNo = Extract<Ask, { key: 'pieces' | 'doors' | 'widths' }>;
 type Value = Exclude<Ask, YesNo>;
-const isYesNo = (ask: Ask): ask is YesNo => ask.key === 'pieces' || ask.key === 'doors';
+const isYesNo = (ask: Ask): ask is YesNo => ask.key === 'pieces' || ask.key === 'doors' || ask.key === 'widths';
 
 const valueOf = (ask: Value) => (ask.key === 'steps' ? draft.given.steps?.[ask.place] : draft.given[ask.key]);
 function setValue(ask: Value, v: number | undefined) {

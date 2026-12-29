@@ -164,6 +164,8 @@ export interface Given {
   thick?: Record<string, number>;
   /** the level of the first house's slab, in metres, by its place */
   rls?: Record<string, number>;
+  /** slabs that are a timber floor, by their place */
+  timber?: Record<string, boolean>;
   rebateDepth?: number;
   /** how far a slab is below the floor, or a whole house below the first one, by its place */
   steps?: Record<string, number>;
@@ -171,13 +173,15 @@ export interface Given {
   pieces?: Record<string, boolean>;
   /** gaps with nothing written by them that are a door, or are not, by their place */
   doors?: Record<string, boolean>;
+  /** openings of another width than their text that are one, or are wall, by their place */
+  widths?: Record<string, boolean>;
 }
 /** What is asked, when it is more than yes or no: value is what the app assumes, and the user fills in another after No. */
 export type Ask =
   | { key: 'wallHeight' | 'pitch' | 'roofAbove' | 'slabThickness' | 'rebateDepth'; name: string; value: number; min: number; max: number }
   | { key: 'steps'; place: string; name: string; value: number; min: number; max: number }
   | { key: 'unit'; value: number }
-  | { key: 'pieces' | 'doors'; place: string };
+  | { key: 'pieces' | 'doors' | 'widths'; place: string };
 /** Something to check, answered yes or no. Fix tells what to do when it is wrong. */
 export interface Note {
   text: string;
@@ -205,6 +209,8 @@ export interface Slab {
   rl: number | null;
   thickness: number;
   thicknessAssumed: boolean;
+  /** picked by hand: a timber floor is built the same, in another colour */
+  timber: boolean;
   /** lower along the edge, for the brick or Hebel to stand in */
   rebate: { width: number; depth: number; assumed: boolean } | null;
   /** the layer its edge is on, or the walls */
@@ -305,7 +311,7 @@ export function sampleHouse(roof: RoofShape = 'gable'): House {
   const floor: P2[] = [[0, 0], [h.length, 0], [h.length, h.width], [0, h.width]];
   return {
     length: h.length, width: h.width, walls: sampleWalls(h), openings: null,
-    slabs: [{ id: 'Slab 1', kind: 'house', outline: floor, parts: [{ outline: floor, holes: [], top: 0 }], level: 0, floor: 0, levelFrom: 'Made up', rl: null, thickness: SLAB_THICKNESS, thicknessAssumed: false, rebate: null, from: 'Made up', place: '', step: null, above: { name: 'the floor', rl: null } }],
+    slabs: [{ id: 'Slab 1', kind: 'house', outline: floor, parts: [{ outline: floor, holes: [], top: 0 }], level: 0, floor: 0, levelFrom: 'Made up', rl: null, thickness: SLAB_THICKNESS, thicknessAssumed: false, timber: false, rebate: null, from: 'Made up', place: '', step: null, above: { name: 'the floor', rl: null } }],
     roof: {
       thickness: ROOF_THICKNESS, above: ROOF_THICKNESS, joints: null, part: faces.map(() => 0), known: [], walls: [],
       faces: faces.map((under, i): RoofFace => {

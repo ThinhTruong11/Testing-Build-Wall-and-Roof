@@ -12,6 +12,9 @@ export function openingName(text: string): string | null {
   return m ? m[1] + m[2].replace(/^0+(?=\d)/, '').replace('\u2019', "'") : null;
 }
 
+/** The name as it is written on the drawing. */
+export const writtenName = (text: string) => NAME.exec(text.toUpperCase())?.[0].trim() ?? null;
+
 /** A size in mm. Below 10 it is in metres; between 10 and 100 it is no size at all. */
 export function size(text: string): number | null {
   const v = parseFloat(text);

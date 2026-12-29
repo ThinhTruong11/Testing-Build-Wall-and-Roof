@@ -14,6 +14,8 @@ export interface Text {
   at: P2;
   mid: P2;
   height: number;
+  /** the way it is written */
+  way: P2;
 }
 /** A placed block: the corners of the box round it, turned as the block is, and the layers drawn on in it. */
 export interface Insert { name: string; layer: string; corners: P2[]; layers: string[] }
@@ -188,18 +190,20 @@ const plainText = (s: string) => s
   .replace(/\s+/g, ' ')
   .trim();
 
+/** The angle a text is written at. */
+const textTurn = (e: Entity) => (e.type === 'MTEXT' && e.pairs.some((p) => p[0] === 11) ? Math.atan2(num(e, 21), num(e, 11)) : (num(e, 50) * Math.PI) / 180);
+
 /** Roughly the middle of a text, from the point it is placed by. */
 function textMiddle(e: Entity, whole: string): P2 {
   const [x, y, h] = [num(e, 10), num(e, 20), num(e, 40)];
   const lines = e.type === 'MTEXT' ? whole.split('\\P').map(plainText) : [plainText(whole)];
   const [w, tall] = [0.7 * h * Math.max(...lines.map((l) => l.length)), h * (1 + 1.6 * (lines.length - 1))];
   let [dx, dy] = [w / 2, h / 2];
-  let turn = (num(e, 50) * Math.PI) / 180;
+  const turn = textTurn(e);
   if (e.type === 'MTEXT') {
     const place = Math.max(1, num(e, 71, 1)) - 1; // 0 to 8: left, middle, right, from the top row down
     dx = [w / 2, 0, -w / 2][place % 3];
     dy = [-tall / 2, 0, tall / 2][Math.floor(place / 3)] ?? 0;
-    if (e.pairs.some((p) => p[0] === 11)) turn = Math.atan2(num(e, 21), num(e, 11));
   }
   return [x + dx * Math.cos(turn) - dy * Math.sin(turn), y + dx * Math.sin(turn) + dy * Math.cos(turn)];
 }
@@ -280,7 +284,10 @@ export function readDxf(source: string): Drawing {
         if (e.type === 'ATTRIB' && num(e, 70) & 1) continue; // not shown
         const whole = e.pairs.filter((p) => p[0] === 3 || p[0] === 1).map((p) => p[1]).join('');
         if (e.type === 'ATTRIB') label?.texts.push(plainText(whole));
-        out.texts.push({ text: plainText(whole), layer, mid: apply(m, textMiddle(e, whole)), at: apply(m, [num(e, 10), num(e, 20)]), height: num(e, 40) * Math.hypot(m[0], m[1]) });
+        const turn = textTurn(e);
+        const way: P2 = [m[0] * Math.cos(turn) + m[2] * Math.sin(turn), m[1] * Math.cos(turn) + m[3] * Math.sin(turn)];
+        const long = Math.hypot(...way) || 1;
+        out.texts.push({ way: [way[0] / long, way[1] / long], text: plainText(whole), layer, mid: apply(m, textMiddle(e, whole)), at: apply(m, [num(e, 10), num(e, 20)]), height: num(e, 40) * Math.hypot(m[0], m[1]) });
       } else if (e.type === 'INSERT') {
         const block = blocks.get(text(e, 2).toUpperCase());
         if (!block || depth > 12) continue;

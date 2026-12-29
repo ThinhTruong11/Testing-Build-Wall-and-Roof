@@ -55,15 +55,15 @@ const sameShape = (a: P2[], b: P2[]) => {
 /** The answers to the notes: numbers and pieces filled in, and yes or no by the words of the note. */
 export interface Checks { given: Given; answers: Record<string, boolean> }
 
-const LIMITS: [Exclude<keyof Given, 'pieces' | 'doors' | 'steps' | 'thick' | 'rls'>, number, number][] = [['unit', 0.001, 100_000], ['wallHeight', 1500, 9000], ['pitch', 0, 75], ['roofAbove', 0, 3000], ['slabThickness', 50, 1000], ['rebateDepth', 0, 500]];
+const LIMITS: [Exclude<keyof Given, 'pieces' | 'doors' | 'widths' | 'steps' | 'thick' | 'rls' | 'timber'>, number, number][] = [['unit', 0.001, 100_000], ['wallHeight', 1500, 9000], ['pitch', 0, 75], ['roofAbove', 0, 3000], ['slabThickness', 50, 1000], ['rebateDepth', 0, 500]];
 const yesOrNo = (v: unknown): Record<string, boolean> => Object.fromEntries(Object.entries(v && typeof v === 'object' ? v : {}).filter(([, x]) => typeof x === 'boolean'));
 
 const numbers = (v: unknown, min: number, max: number): Record<string, number> => Object.fromEntries(Object.entries(v && typeof v === 'object' ? v : {}).filter(([, x]) => typeof x === 'number' && x >= min && x <= max));
 
 /** Takes only what makes sense from a file or the browser. */
 export function goodChecks(v: Partial<Checks> | null | undefined): Checks {
-  const given: Given = { pieces: yesOrNo(v?.given?.pieces), doors: yesOrNo(v?.given?.doors),
-    steps: numbers(v?.given?.steps, -5000, 5000), thick: numbers(v?.given?.thick, 50, 1000), rls: numbers(v?.given?.rls, -500, 9000) };
+  const given: Given = { pieces: yesOrNo(v?.given?.pieces), doors: yesOrNo(v?.given?.doors), widths: yesOrNo(v?.given?.widths),
+    steps: numbers(v?.given?.steps, -5000, 5000), thick: numbers(v?.given?.thick, 50, 1000), rls: numbers(v?.given?.rls, -500, 9000), timber: yesOrNo(v?.given?.timber) };
   for (const [name, min, max] of LIMITS) {
     const n = v?.given?.[name];
     if (typeof n === 'number' && n >= min && n <= max) given[name] = n;

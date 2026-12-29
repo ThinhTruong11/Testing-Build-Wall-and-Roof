@@ -43,13 +43,14 @@ Mỗi mục xét lần lượt từ bước 1. Có ở bước nào thì dùng b
 - Lớp gạch hoặc Hebel bắt đầu từ đáy rebate.
 - Chỗ tường giáp sàn ngoài trời: sàn ngoài chạy vào tới mép tường gỗ, gạch đứng trên sàn này, không có rebate.
 - Chỗ giáp nhau đó có cửa đi: không vẽ gạch dưới cửa.
-- Tường gạch chỉ có một lớp: chưa có quy tắc, app không tạo rebate.
+- Tường gạch chỉ có một lớp thì không có rebate.
 
 ## 5. Sửa tay trong bảng thông tin
 
 - Lúc nạp file, app vẫn đọc theo các quy tắc trên. Bấm vào một sàn thì sửa được Thickness, Top và Level (RL).
 - Top và Level đi cùng nhau: sửa một số thì số kia chạy theo.
 - Sửa trong Warning notes rồi Save thì bảng chạy theo, và ngược lại. Độ dày trong Warning notes áp dụng cho tất cả các sàn.
+- Material: Concrete hoặc Timber, chọn cho từng sàn. Timber vẽ như cũ, chỉ đổi sang màu gỗ.
 - Xóa trống ô thì về lại số đọc từ bản vẽ.
 
 ## 6. Độ dày

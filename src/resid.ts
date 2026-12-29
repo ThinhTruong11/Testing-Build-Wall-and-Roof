@@ -114,7 +114,7 @@ function slabs(h: House) {
     const under = Math.min(...h.slabs.flatMap((x) => x.parts.map((p) => x.floor + p.top - x.thickness)));
     return [
       own(1, outside, 1, under, 'A thin sheet, only to tell HCT-ResiD which walls are outside walls. Not a slab.'),
-      ...h.slabs.map((x, i) => own(i + 2, x.outline, x.thickness, x.floor + x.level, x.kind === 'house' ? 'house slab' : 'outdoor slab (alfresco, porch or patio)')),
+      ...h.slabs.map((x, i) => own(i + 2, x.outline, x.thickness, x.floor + x.level, `${x.timber ? 'timber floor, ' : ''}${x.kind === 'house' ? 'house slab' : 'outdoor slab (alfresco, porch or patio)'}`)),
     ];
   }
   return [

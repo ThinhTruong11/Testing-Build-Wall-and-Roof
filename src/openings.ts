@@ -3,7 +3,7 @@ import type { Drawing, Insert, Text } from './dxf.ts';
 import { FRAME_ROOM, lookAtElevations, type Placed } from './elevations.ts';
 import type { OpeningKind, P2, Given, Note } from './house.ts';
 import { layerName } from './layers.ts';
-import { openingName, readSchedules, size } from './schedule.ts';
+import { openingName, readSchedules, size, writtenName } from './schedule.ts';
 
 const TEXT_LAYER = 'GENERIC-OPENING';
 /** a text further than this from an opening does not belong to it */
@@ -33,15 +33,19 @@ export interface Decided {
   place: Place;
   kind: OpeningKind;
   name: string | null;
+  /** the name as it is written on the drawing, such as W07 for W7 */
+  shown: string | null;
   sill: number;
   head: number;
   /** a size is a guess, as the drawing does not give it */
   assumed: boolean;
   from: string;
+  /** not an opening, says the user: wall goes there */
+  filled?: boolean;
 }
 
 type Kind = 'door' | 'window';
-interface Tag { name: string | null; kind: Kind | null; width: number | null; height: number | null; at: P2; title: string }
+interface Tag { name: string | null; kind: Kind | null; width: number | null; height: number | null; sill: number | null; at: P2; title: string }
 interface Block { kind: Kind; name: string; corners: P2[] }
 
 const dot = (a: P2, b: P2) => a[0] * b[0] + a[1] * b[1];
@@ -69,14 +73,51 @@ function doorWidth(text: string): number | null {
   return v >= MIN_OPENING && v <= MAX_WIDE_DOOR ? v : null;
 }
 
+/** SILL @1000: how high the underside of a window is above the floor. */
+function sillOf(text: string): number | null {
+  const m = /^\s*SILL(?:\s+(?:HEIGHT|HT|LEVEL))?\s*[@:=]?\s*(\d+(?:\.\d+)?)\s*(?:MM|M)?\s*$/i.exec(text);
+  return !m ? null : Number(m[1]) === 0 ? 0 : size(m[1]);
+}
+
+/**
+ * A mark: the name with the width under it, and the height beside them, turned a quarter:
+ *   W07  | 1
+ *   ---- | 2
+ *   1810 | 00
+ * Gives the texts that are part of one, by the text with the name.
+ */
+function readMarks(texts: Text[]): Map<Text, { width: Text; height: Text | null }> {
+  const numbers = texts.filter((t) => /^\s*\d{3,4}\s*$/.test(t.text) && size(t.text));
+  const names = texts.filter((t) => kindOf(openingName(t.text)));
+  /** where a number is from a name, in heights of its letters, as the name is read */
+  const from = (a: Text, b: Text) => {
+    const v: P2 = [(b.mid[0] - a.mid[0]) / (a.height || 1), (b.mid[1] - a.mid[1]) / (a.height || 1)];
+    return { x: dot(v, a.way), y: dot(v, [-a.way[1], a.way[0]]), turned: Math.abs(dot(a.way, b.way)) };
+  };
+  const pick = (fits: (p: ReturnType<typeof from>) => boolean, of: Text[]) => pairUp(of.flatMap((a) => numbers.flatMap((b) => {
+    const p = from(a, b);
+    return fits(p) ? [{ a, b, score: Math.hypot(p.x, p.y) }] : [];
+  })));
+  const widths = pick(({ x, y, turned }) => turned > 0.99 && Math.abs(x) <= 2.5 && y <= -0.8 && y >= -3, names);
+  const heights = pick(({ x, y, turned }) => turned < 0.1 && Math.abs(x) >= 0.5 && Math.abs(x) <= 4.5 && y <= 1 && y >= -3.5, [...widths.keys()]);
+  return new Map([...widths].map(([t, width]) => [t, { width, height: heights.get(t) ?? null }]));
+}
+
 /** Names and sizes of openings. The name and the sizes may be one text or a few beside each other. */
 function readTags(texts: Text[], local: (p: P2) => P2): Tag[] {
-  const read = texts.map((t) => {
+  const marks = readMarks(texts);
+  const inMark = new Set([...marks.values()].flatMap((m) => [m.width, m.height]));
+  const sills = pairUp(texts.filter((t) => kindOf(openingName(t.text)) === 'window').flatMap((a) => texts.flatMap((b) => {
+    const far = Math.hypot(a.mid[0] - b.mid[0], a.mid[1] - b.mid[1]);
+    return sillOf(b.text) !== null && far <= 8 * Math.max(a.height, b.height) ? [{ a, b, score: far }] : [];
+  })));
+  const read = texts.filter((t) => !inMark.has(t) && sillOf(t.text) === null).map((t) => {
     const name = openingName(t.text);
     const word = /\bWINDOW/i.test(t.text) ? 'window' : /\bDOOR|\bSLIDER|\bROLLER/i.test(t.text) ? 'door' : null;
+    const mark = marks.get(t);
     const bare = doorWidth(t.text);
-    const found = bare ? { height: null, width: bare } : sizes(t.text);
-    return { t, tag: { name, kind: kindOf(name) ?? word ?? (bare ? 'door' : null), ...found, at: local(t.mid), title: name ?? t.text } as Tag };
+    const found = mark ? { width: size(mark.width.text), height: mark.height && size(mark.height.text) } : bare ? { height: null, width: bare } : sizes(t.text);
+    return { t, tag: { name, kind: kindOf(name) ?? word ?? (bare ? 'door' : null), ...found, sill: sills.has(t) ? sillOf(sills.get(t)!.text) : null, at: local(t.mid), title: writtenName(t.text) && name ? writtenName(t.text)! : t.text } as Tag };
   }).filter(({ tag }) => tag.name || tag.kind || tag.width || tag.height);
   // a number alone comes last, so a name takes its own 1.2W before the 820 of the door next to it
   const loose = read.filter(({ tag }) => !tag.name).sort((a, b) => Number(!!doorWidth(a.t.text)) - Number(!!doorWidth(b.t.text)));
@@ -197,7 +238,7 @@ export function findOpenings(d: Drawing, walls: Strip[], places: Place[], facing
   const spots = places.filter((p) => blockAt.has(p) && !tagAt.has(p));
   const nameAt = new Map((['door', 'window'] as const).flatMap((k) => [...near(names.filter((t) => t.kind === k), spots.filter((p) => blockAt.get(p)!.kind === k))]));
 
-  interface Draft { place: Place; step: number; kind: OpeningKind; name: string | null; width: number | null; height: number | null; sill: number | null; from: string }
+  interface Draft { place: Place; step: number; kind: OpeningKind; name: string | null; shown: string | null; sillText: boolean; width: number | null; height: number | null; sill: number | null; from: string }
   let drafts: Draft[] = [];
   const differ: string[] = [];
   const differAt: Place[] = [];
@@ -211,7 +252,7 @@ export function findOpenings(d: Drawing, walls: Strip[], places: Place[], facing
       differ.push(named.title);
       differAt.push(place);
     }
-    const base = { place, name: named?.name ?? null, width: named?.width ?? row?.width ?? null, height, sill: row?.sill ?? null };
+    const base = { place, name: named?.name ?? null, shown: named?.name ? named.title : null, sillText: typeof named?.sill === 'number', width: named?.width ?? row?.width ?? null, height, sill: named?.sill ?? row?.sill ?? null };
     const from = named?.height ? 'Text' : row?.height ? 'Schedule' : own?.height ? 'Block name' : 'Assumed';
     if (tag) drafts.push({ ...base, from, step: 1, kind: tag.kind ?? block?.kind ?? (height && height < 1900 ? 'window' : 'door') });
     else if (block) drafts.push({ ...base, from, step: 2, kind: block.kind });
@@ -231,28 +272,32 @@ export function findOpenings(d: Drawing, walls: Strip[], places: Place[], facing
   const usual = [...count].sort((a, b) => b[1] - a[1])[0]?.[0] ?? WINDOW_HEAD;
 
   // a gap with nothing written by it is only taken for a doorway: the user says if it is a door like the others, or none
+  const middle = ({ u, n, t0, t1, lo, hi }: Place) => [0, 1].map((k) => Math.round((u[k] * (t0 + t1) + n[k] * (lo + hi)) / 2)).join();
   for (const x of drafts) if (x.kind === 'doorway') {
-    const { u, n, t0, t1, lo, hi } = x.place;
-    const place = [0, 1].map((k) => Math.round((u[k] * (t0 + t1) + n[k] * (lo + hi)) / 2)).join();
+    const place = middle(x.place);
     tell([x.place], { text: `A gap ${mm(width(x.place))} mm wide has no text or door block. Is it a door? Yes makes it a door like the others. No takes it out and leaves an open gap.`, ask: { key: 'doors', place } });
     const is = given.doors?.[place];
     if (is !== undefined) x.kind = is ? 'door' : 'gap';
   }
 
-  const title = (x: { name: string | null; kind: OpeningKind }) => x.name ?? `a ${x.kind} with no name`;
+  const title = (x: { shown: string | null; kind: OpeningKind }) => x.shown ?? `a ${x.kind} with no name`;
   const out = drafts.map((x): Decided => {
-    const { place, kind, name, from, height, sill } = x;
-    if (kind === 'gap') return { place, kind, name, sill: 0, head: wallHeight, assumed: false, from };
-    if (kind !== 'window') return { place, kind, name, sill: 0, head: height ?? DOOR_HEAD, assumed: !height, from };
-    if (sill !== null && height) return { place, kind, name, sill, head: sill + height, assumed: false, from };
+    const { place, kind, name, shown, from, height, sill } = x;
+    if (kind === 'gap') return { place, kind, name, shown, sill: 0, head: wallHeight, assumed: false, from };
+    if (kind !== 'window') return { place, kind, name, shown, sill: 0, head: height ?? DOOR_HEAD, assumed: !height, from };
+    if (sill !== null && height) return { place, kind, name, shown, sill, head: sill + height, assumed: false, from };
     const head = height ? Math.max(usual, height) : usual;
-    return { place, kind, name, sill: height ? head - height : WINDOW_SILL, head, assumed: true, from };
+    if (sill !== null) return { place, kind, name, shown, sill, head: Math.max(head, sill + 300), assumed: true, from };
+    return { place, kind, name, shown, sill: height ? head - height : WINDOW_SILL, head, assumed: true, from };
   });
 
   // a gap is wider than the door or window by its frame, so only other differences are told
-  const wideOnes = drafts.filter((x) => x.width && (x.width - width(x.place) > DIFFERENT || width(x.place) - x.width > FRAME_ROOM));
-  const wide = wideOnes.map((x) => `${title(x)} (${mm(x.width!)}, plan ${mm(width(x.place))})`);
-  if (wide.length) tell(wideOnes.map((x) => x.place), { text: `Width in the text or table is not the width on the plan. Built as on the plan: ${wide.join(', ')}.` });
+  drafts.forEach((x, i) => {
+    if (!x.width || !(x.width - width(x.place) > DIFFERENT || width(x.place) - x.width > FRAME_ROOM)) return;
+    const place = middle(x.place);
+    tell([x.place], { text: `${title(x).replace(/^a /, 'A ')} is ${mm(x.width)} mm wide in the text or table, but ${mm(width(x.place))} mm on the plan. Yes builds it as on the plan. No takes it out and builds wall there.`, ask: { key: 'widths', place } });
+    if (given.widths?.[place] === false) out[i].filled = true;
+  });
   if (differ.length) tell(differAt, { text: `Text and table give different sizes, the text is used: ${differ.join(', ')}.` });
   const lost = tags.filter((t) => ![...tagAt.values()].includes(t)).map((t) => t.title);
   if (lost.length) notes.push({ text: `No opening beside these texts, please check: ${lost.join(', ')}.` });
@@ -264,7 +309,7 @@ export function findOpenings(d: Drawing, walls: Strip[], places: Place[], facing
   if (d.elevations.length) {
     const outer = out.flatMap((o, i) => {
       const face = facing(o.place.wall);
-      if (!face || o.kind === 'gap') return [];
+      if (!face || o.kind === 'gap' || o.filled) return [];
       const [t, c] = [(o.place.t0 + o.place.t1) / 2, (o.place.lo + o.place.hi) / 2];
       const at: P2 = [o.place.u[0] * t + o.place.n[0] * c, o.place.u[1] * t + o.place.n[1] * c];
       return [{ i, title: title(o), name: o.name, door: o.kind !== 'window', at, out: face, width: width(o.place) }];
@@ -277,6 +322,11 @@ export function findOpenings(d: Drawing, walls: Strip[], places: Place[], facing
       if (height && Math.abs(height - seen.height) > DIFFERENT) tell([o.place], { text: `${where} is ${mm(seen.height)} mm high, but ${mm(height)} mm in its text, table or block. Please check.` });
       if (seen.head === null || seen.head < 300 || seen.head > wallHeight + DIFFERENT) continue;
       if (o.kind !== 'window' && height && Math.abs(height - seen.head) > DIFFERENT) tell([o.place], { text: `${where} has its head at ${mm(seen.head)} mm, not ${mm(height)} mm. The elevation is used.` });
+      // a sill and a height written on the plan are not a guess, so they stay
+      if (o.kind === 'window' && height && drafts[outer[k].i].sillText) {
+        if (Math.abs(o.head - seen.head) > DIFFERENT) tell([o.place], { text: `${where} has its head at ${mm(seen.head)} mm, but ${mm(o.head)} mm by the sill and height in its text. The text is used.` });
+        continue;
+      }
       const tall = height ?? seen.height;
       o.head = seen.head;
       o.sill = o.kind === 'window' ? Math.max(0, o.head - tall) : 0;
@@ -284,10 +334,10 @@ export function findOpenings(d: Drawing, walls: Strip[], places: Place[], facing
       if (!height) o.from = 'Elevation';
     }
     const missedOnes = outer.filter((x) => x.name && out[x.i].assumed);
-    const missed = missedOnes.map((x) => x.name);
+    const missed = missedOnes.map((x) => x.title);
     if (missed.length) tell(missedOnes.map((x) => out[x.i].place), { text: `Head height not found on an elevation, assumed: ${missed.join(', ')}.` });
   }
-  for (const o of out) if (o.head > wallHeight) {
+  for (const o of out) if (o.head > wallHeight && !o.filled) {
     tell([o.place], { text: `${title(o)} would be higher than the wall. It stops at the top of the wall.` });
     o.head = wallHeight;
     o.sill = Math.min(o.sill, wallHeight);
