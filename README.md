@@ -22,7 +22,7 @@ Then open the address it prints. `npm run build` runs the type check and makes t
   schedule, then door and window blocks. Blocks ending in `_E1` to `_E8` are elevations and give the head heights. The rules are in `docs/quy-tac-tuong.md` (in Vietnamese).
 - The panel on the right lists what was found and what to check. Click a wall for its type and layers. Click a
   door or window to change its type, height, sill or head, or its distance from the
-  nearest corner; its width follows the wall lines. Changes are lost when the drawing is opened again.
+  nearest corner; its width follows the wall lines. Changes are kept in this browser for the next time the same file is opened.
 - **Show a sample house** shows a made-up house, to see what a rebuilt one will look like.
 - The project or house name, top left: taken from the file name, click it to change it. It is not saved yet.
 - **3D model** and **Floor plan** views, bottom left. Wheel zooms, wheel drag moves, right drag turns the 3D view.
@@ -55,7 +55,7 @@ Sizes are for layout only. Nothing is design checked.
 | `src/elevations.ts` | Checks the openings against the elevations |
 | `src/levels.ts` | Wall height from the floor and ceiling levels |
 | `src/roof.ts` | Finds the roof faces, their pitch and height |
-| `src/saved.ts` | Keeps the changed pitches for the next time |
+| `src/saved.ts` | Keeps the changed pitches, doors and windows for the next time |
 | `src/parapet.ts` | Closes the space between the outside walls and the roof |
 | `src/house.ts` | What a house is made of, and the made-up sample |
 | `src/command.ts` | The command line; the commands are listed in `src/main.ts` |

@@ -149,6 +149,13 @@ Mỗi khoảng trống trên đường tường được xét lần lượt từ
 - App tự tìm elevation thuộc mặt nào của nhà, bằng cách so vị trí, bề rộng và tên cửa. Cần khớp ít nhất 2 cửa, hoặc 1 cửa
   khớp cả tên. Không xác định được thì không dùng elevation đó và báo lại.
 
+### Nhớ cửa đã chỉnh trong app
+
+- Loại, cao, bệ, đỉnh và vị trí đã chỉnh được lưu trong trình duyệt trên máy này, theo tên file. Mở lại file thì app áp lại và báo.
+- `Back to the drawing` xóa số đã lưu của cửa đó.
+- Bản vẽ mới ghi loại hoặc kích thước khác ở cửa đã chỉnh: dùng bản vẽ và báo lại.
+- Cửa đã dời chỗ hoặc đổi bề rộng trên bản vẽ: không áp số cũ và báo lại.
+
 ### Tường quanh cửa
 
 - Phía trên cửa và phía dưới cửa sổ vẫn có tường, cùng loại và cùng các lớp với tường hai bên.

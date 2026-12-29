@@ -8,7 +8,7 @@ import { lineLayers, wallLayers, type LayerChoice } from './layers';
 import { moveOpening, reach, toCorner } from './move';
 import { DOOR_HEAD, WINDOW_HEAD, WINDOW_SILL } from './openings';
 import { MAX_PITCH, OFF, roofTop, settle } from './roof';
-import { loadPitches, matchPitches, savePitches, toSave, type SavedPitch } from './saved';
+import { loadOpenings, loadPitches, matchOpenings, matchPitches, openingToSave, putBack, saveOpenings, savePitches, toSave, type SavedOpening, type SavedPitch } from './saved';
 import type { Section, SectionPlane } from './section';
 import { parapets } from './parapet';
 import { HouseView, type Part, type Tab } from './view';
@@ -41,16 +41,41 @@ type Drawn = Pick<Opening, 'kind' | 'sill' | 'head' | 'assumed' | 'from' | 'shif
 /** changed openings, as they were read from the drawing */
 const drawn = new Map<Opening, Drawn>();
 
+/** the file that is open, and the changes saved for it that fit nothing on this drawing */
+let openFile = '';
+let noPlace: SavedOpening[] = [];
+let noFace: SavedPitch[] = [];
+const NOT_KEPT = 'This browser does not let the change be saved, so it is lost when the file is closed.';
+
+const asDrawn = (o: Opening): Drawn => ({ kind: o.kind, sill: o.sill, head: o.head, assumed: o.assumed, from: o.from, shift: o.shift });
+const keepOpenings = () => saveOpenings(localStorage, openFile, [...noPlace, ...[...drawn].map(([o, was]) => openingToSave(o, was))]);
+
+/** Puts back the doors and windows changed the last time this file was open, and says so. */
+function lastOpenings(h: House): string[] {
+  const found = matchOpenings(h, h.openings ? loadOpenings(localStorage, openFile) : []);
+  noPlace = found.noPlace;
+  for (const { opening } of found.use) drawn.set(opening, asDrawn(opening));
+  const short = putBack(h, found.use);
+  const count = (n: number) => `${n} ${n === 1 ? 'opening' : 'openings'}`;
+  return [
+    ...(found.use.length ? [`${count(found.use.length)} put back as you changed ${found.use.length === 1 ? 'it' : 'them'} last time: ${found.use.map((u) => u.opening.id).join(', ')}.`] : []),
+    ...(short.length ? [`Could not be moved all the way to the place you gave: ${short.map((o) => o.id).join(', ')}. Please check.`] : []),
+    ...(found.redrawn ? [`The drawing now gives another type or size on ${count(found.redrawn)} you had changed: the drawing is used.`] : []),
+    ...(noPlace.length ? [`A change you made before to ${count(noPlace.length)} is not used: this drawing has no opening of that width there.`] : []),
+  ];
+}
+
 /** Puts new values on an opening and builds the wall round it again. */
 function setOpening(o: Opening, to: Partial<Drawn>, message = '') {
-  if (!drawn.has(o)) drawn.set(o, { kind: o.kind, sill: o.sill, head: o.head, assumed: o.assumed, from: o.from, shift: o.shift });
+  if (!drawn.has(o)) drawn.set(o, asDrawn(o));
   const { shift = o.shift, ...rest } = to;
   Object.assign(o, { from: 'Changed by you', ...rest });
   // this also builds the wall under and over it again
   moveOpening(house!, o, shift);
+  const kept = keepOpenings() ? '' : NOT_KEPT;
   view.rebuild(house);
   renderFound();
-  renderSelected(message);
+  renderSelected([message, kept].filter(Boolean).join(' '));
 }
 
 /** The corner that distances are given from: 0 behind the opening, 1 ahead. It is picked when the opening is. */
@@ -116,10 +141,6 @@ const drawnFaces = new Map<RoofFace, DrawnFace>();
 /** a new pitch goes on every face of this roof at the same pitch, or on the one picked */
 let wholeRoof = true;
 
-/** the file that is open, and the pitches saved for it that fit no face of this roof */
-let openFile = '';
-let noFace: SavedPitch[] = [];
-
 function keepPitches(): boolean {
   return savePitches(localStorage, openFile, [...noFace, ...[...drawnFaces].map(([f, was]) => toSave(f, was.pitch))]);
 }
@@ -130,11 +151,10 @@ function changePitch(f: RoofFace, pitch: number) {
 }
 
 /** Puts back the pitches changed the last time this file was open, and says so. */
-function lastPitches(h: House, file: string): string[] {
-  openFile = file;
+function lastPitches(h: House): string[] {
   noFace = [];
   if (!h.roof?.joints) return [];
-  const found = matchPitches(h.roof.faces, loadPitches(localStorage, file));
+  const found = matchPitches(h.roof.faces, loadPitches(localStorage, openFile));
   noFace = found.noFace;
   for (const { face, pitch } of found.use) changePitch(face, pitch);
   const count = (n: number) => `${n} roof ${n === 1 ? 'face' : 'faces'}`;
@@ -142,7 +162,7 @@ function lastPitches(h: House, file: string): string[] {
   if (found.use.length) {
     const gap = settle(h.roof, h.wallHeight);
     h.top = roofTop(h.roof);
-    notes.push(`${count(found.use.length)} opened with the pitch you changed last time.`);
+    notes.push(`${count(found.use.length)} put back to the pitch you gave last time.`);
     if (gap > OFF) notes.push(`With that pitch some roof faces do not meet along the line between them, by up to ${mm(gap)}.`);
   }
   if (found.redrawn) notes.push(`The drawing now gives another pitch on ${count(found.redrawn)} you had changed: the drawing is used.`);
@@ -164,7 +184,7 @@ function roofChanged(message = '') {
   view.rebuild(house);
   renderFound();
   renderSection();
-  const kept = keepPitches() ? '' : 'This browser does not let the change be saved, so it is lost when the file is closed.';
+  const kept = keepPitches() ? '' : NOT_KEPT;
   renderSelected([message, kept, gap > OFF ? `Some roof faces no longer meet along the line between them, by up to ${mm(gap)}.` : ''].filter(Boolean).join(' '));
 }
 
@@ -304,7 +324,10 @@ function drawSelected(message: string) {
     if (!opening || !before) return roofChanged();
     setOpening(opening, before);
     const back = Math.abs(opening.shift - before.shift) < 0.5;
-    if (back) drawn.delete(opening);
+    if (back) {
+      drawn.delete(opening);
+      keepOpenings();
+    }
     corner = nearestCorner(opening);
     drawSelected(back ? '' : 'Another opening is in its old place. Move that one first.');
   });
@@ -347,7 +370,8 @@ function show(h: House | null, name: string, source: string, title = '', text = 
   wholeRoof = true;
   distances = {};
   asking = null;
-  const last = h ? lastPitches(h, source) : [];
+  openFile = source;
+  const last = h ? [...lastOpenings(h), ...lastPitches(h)] : [];
   setName(name);
   view.setHouse(h);
   $('source').textContent = source;
