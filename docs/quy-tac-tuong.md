@@ -156,6 +156,19 @@ Mỗi khoảng trống trên đường tường được xét lần lượt từ
 - Bản vẽ mới ghi loại hoặc kích thước khác ở cửa đã chỉnh: dùng bản vẽ và báo lại.
 - Cửa đã dời chỗ hoặc đổi bề rộng trên bản vẽ: không áp số cũ và báo lại.
 
+### Warning notes
+
+- Mọi điều app phải đoán hoặc cần xác nhận nằm trong mục `Warning notes`, có đếm số mục chưa kiểm tra.
+- Bấm vào ghi chú nào thì phần liên quan sáng lên màu cam trong 3D và 2D, kể cả khi bị che.
+- Mọi ghi chú chỉ có `Yes` hoặc `No`. Mẩu tường đứng riêng chọn `No` thì app bỏ mẩu đó ra.
+- Con số app giả định (cao tường, độ dốc mái, cao mái, đơn vị bản vẽ): số đúng thì `Yes`; chọn `No` thì hiện ô
+  để điền số đúng.
+- Khoảng trống không có text hay block cửa: app hỏi riêng từng chỗ có phải cửa không. `Yes` thì thành `Door` như các
+  cửa khác, chỉnh loại, kích thước, vị trí như nhau. `No` thì bỏ cửa, chỗ đó để trống tới đỉnh tường.
+- Cửa, cửa sổ chọn `No` thì có nút để chọn từng cái và sửa kích thước hay vị trí.
+- Bấm `Save` ở cuối danh sách thì app mới nhớ câu trả lời và dựng lại model và bản vẽ.
+- Câu trả lời được nhớ theo tên file và lưu trong dự án.
+
 ### Tường quanh cửa
 
 - Phía trên cửa và phía dưới cửa sổ vẫn có tường, cùng loại và cùng các lớp với tường hai bên.

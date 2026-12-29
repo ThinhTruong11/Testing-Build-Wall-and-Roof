@@ -6,7 +6,7 @@
 //    is then put at the height an elevation gives, or else on top of the walls.
 import type { Drawing } from './dxf.ts';
 import type { Placed } from './elevations.ts';
-import type { Joint, P2, P3, Roof, RoofFace } from './house.ts';
+import type { Joint, P2, P3, Roof, RoofFace, Given, Note } from './house.ts';
 import { layerName } from './layers.ts';
 
 const ROOF_LAYER = 'GENERIC-ROOF';
@@ -17,6 +17,7 @@ const DEFAULT_PITCH = 22.5;
 export const MAX_PITCH = 75;
 /** the roof surface is this far above the top of the walls at the lowest place over them */
 const HEEL = 150;
+const GIVEN = 'Given by you';
 /** points this close are the same point */
 const SAME = 5;
 /** smaller or thinner areas are arrow heads, gutters and the like */
@@ -280,7 +281,7 @@ export function settle(roof: Roof, wallTop: number): number {
     if (lift === undefined) {
       // the lowest place over a wall
       const over = roof.walls.flatMap((p) => mine.filter((i) => isIn(p, faces[i].plan)).map((i) => height(i, p)));
-      lift = wallTop + HEEL - (over.length ? Math.min(...over) : Math.min(...mine.flatMap((i) => faces[i].plan.map((p) => height(i, p)))));
+      lift = wallTop + roof.above - (over.length ? Math.min(...over) : Math.min(...mine.flatMap((i) => faces[i].plan.map((p) => height(i, p)))));
     }
     for (const i of mine) offset[i] += lift;
   }
@@ -318,24 +319,26 @@ function onElevation(plan: P2[], down: P2, views: Placed[], unit: number, wallTo
 }
 
 /** Reads the roof; null when the drawing has none that can be built. */
-export function readRoof(d: Drawing, local: (p: P2) => P2, unit: number, walls: P2[], wallTop: number, views: Placed[], notes: string[]): Roof | null {
+export function readRoof(d: Drawing, local: (p: P2) => P2, unit: number, walls: P2[], wallTop: number, views: Placed[], notes: Note[], given: Given): Roof | null {
   const names = [...new Set([...d.segments, ...d.hatches].map((s) => s.layer))];
   const own = names.filter((n) => layerName(n) === ROOF_LAYER);
   const layers = own.length ? own : names.filter((n) => layerName(n).includes('ROOF') && !NOT_LINES.some((w) => layerName(n).includes(w)));
   if (!layers.length) {
-    notes.push(`No roof on the drawing: nothing is on layer ${ROOF_LAYER} or another layer with ROOF in its name.`);
+    notes.push({ text: `No roof on the drawing: nothing is on layer ${ROOF_LAYER} or another layer with ROOF in its name.` });
     return null;
   }
   const lines = d.segments.filter((s) => layers.includes(s.layer)).map((s): [P2, P2] => [local(s.a), local(s.b)]);
-  notes.push(`Roof read from layer ${layers.join(', ')} (${count(lines.length, 'line')}).${own.length ? '' : ' Please check.'}`);
+  notes.push({ text: `Roof read from layer ${layers.join(', ')} (${count(lines.length, 'line')}).${own.length ? '' : ' Please check.'}` });
+  const fromLayer = notes[notes.length - 1];
+  fromLayer.fix = `Put the roof lines on layer ${ROOF_LAYER}, then open the drawing again.`;
   const curves = layers.reduce((sum, l) => sum + (d.skipped.get(l) ?? 0), 0);
-  if (curves) notes.push(`${count(curves, 'curve or other shape', 'curves or other shapes')} on the roof layer not read.`);
+  if (curves) notes.push({ text: `${count(curves, 'curve or other shape', 'curves or other shapes')} on the roof layer not read.` });
 
   // ---- the faces
   const hatches = d.hatches.filter((h) => layerName(h.layer) === ROOF_LAYER);
   const zones = hatches.filter((h) => h.pattern === PATTERN && h.color === COLOR);
   const other = hatches.filter((h) => !zones.includes(h) && h.pattern !== 'SOLID').length;
-  if (other) notes.push(`${count(other, 'hatch', 'hatches')} on layer ${ROOF_LAYER} not used: a roof area is hatched ${PATTERN} in colour ${COLOR}.`);
+  if (other) notes.push({ text: `${count(other, 'hatch', 'hatches')} on layer ${ROOF_LAYER} not used: a roof area is hatched ${PATTERN} in colour ${COLOR}.` });
   const hatched = zones.flatMap((h) => {
     const loops = h.loops.map((l) => l.map(local)).filter((l) => Math.abs(areaOf(l)) >= MIN_AREA);
     return loops.filter((l) => !loops.some((o) => o !== l && Math.abs(areaOf(o)) > Math.abs(areaOf(l)) && shareIn(l, o) > 0.95));
@@ -343,7 +346,7 @@ export function readRoof(d: Drawing, local: (p: P2) => P2, unit: number, walls: 
   const between = closedAreas(lines).filter((l) => !hatched.some((h) => shareIn(l, h) > 0.5));
   let plans = tidy([...hatched, ...between]);
   if (!plans.length) {
-    notes.push('The roof lines do not close into areas, so no roof is built.');
+    notes.push({ text: 'The roof lines do not close into areas, so no roof is built.' });
     return null;
   }
 
@@ -360,7 +363,7 @@ export function readRoof(d: Drawing, local: (p: P2) => P2, unit: number, walls: 
   const first = together(plans.length, joints);
   const covers = new Set(first.filter((_, i) => walls.some((p) => isIn(p, plans[i]))));
   const away = new Set(first).size - covers.size;
-  if (away) notes.push(`${count(away, 'roof')} on the drawing not over any wall, so not built.`);
+  if (away) notes.push({ text: `${count(away, 'roof')} on the drawing not over any wall, so not built.` });
   plans = plans.filter((_, i) => covers.has(first[i]));
   if (!plans.length) return null;
   // numbered from the front, left to right
@@ -395,12 +398,12 @@ export function readRoof(d: Drawing, local: (p: P2) => P2, unit: number, walls: 
     if (down) down = sides(plan).filter(([a, b]) => far(a, b) > 300).flatMap(([a, b]): P2[] => [unitOf([b[1] - a[1], a[0] - b[0]]), unitOf([a[1] - b[1], b[0] - a[0]])]).filter((n) => dot(n, down!) > Math.cos(Math.PI / 18)).sort((p, q) => dot(q, down!) - dot(p, down!))[0] ?? down;
     return { text: best, down };
   });
-  if (clash.length) notes.push(`More than one pitch is written on ${clash.join(', ')}. Please check.`);
+  if (clash.length) notes.push({ text: `More than one pitch is written on ${clash.join(', ')}. Please check.`, on: clash });
   const lost = texts.filter((t) => isRoof(t.layer) && !t.shared && !plans.some((p) => isIn(t.at, p)));
-  if (lost.length) notes.push(`${count(lost.length, 'pitch', 'pitches')} not on any roof area, please check: ${lost.map((t) => `${t.value}\u00b0`).join(', ')}.`);
+  if (lost.length) notes.push({ text: `${count(lost.length, 'pitch', 'pitches')} not on any roof area, please check: ${lost.map((t) => `${t.value}\u00b0`).join(', ')}.` });
 
   const shared = texts.find((t) => t.shared)?.value ?? null;
-  const downs = fallOutwards(plans, joints, read.map((r) => r.text?.value ?? shared ?? DEFAULT_PITCH), read.map((r) => r.down));
+  const downs = fallOutwards(plans, joints, read.map((r) => r.text?.value ?? shared ?? given.pitch ?? DEFAULT_PITCH), read.map((r) => r.down));
   const seen = plans.map((plan, i) => onElevation(plan, downs[i], views, unit, wallTop));
   // a roof is mostly one pitch, so what is measured on one face is good for the faces not seen edge-on
   const usual = (n: number) => {
@@ -413,13 +416,13 @@ export function readRoof(d: Drawing, local: (p: P2) => P2, unit: number, walls: 
     const { text, down } = read[i];
     const measured = seen[i]?.pitch ?? usual(part[i]);
     if (text && seen[i] && Math.abs(text.value - seen[i]!.pitch) > 1) differ.push(`Roof ${i + 1} (${text.value}\u00b0, ${seen[i]!.pitch}\u00b0 on ${seen[i]!.name})`);
-    const [pitch, from] = text ? [text.value, 'Text'] : measured !== null ? [measured, 'Elevation'] : shared !== null ? [shared, 'Text for the whole roof'] : [DEFAULT_PITCH, 'Assumed'];
+    const [pitch, from] = text ? [text.value, 'Text'] : measured !== null ? [measured, 'Elevation'] : shared !== null ? [shared, 'Text for the whole roof'] : given.pitch !== undefined ? [given.pitch, GIVEN] : [DEFAULT_PITCH, 'Assumed'];
     return { id: `Roof ${i + 1}`, plan, pitch, from, assumed: from === 'Assumed', down: downs[i], downAssumed: !down, under: [] };
   });
-  if (differ.length) notes.push(`Pitch in the text is not the pitch on the elevation, the text is used: ${differ.join(', ')}.`);
+  if (differ.length) notes.push({ text: `Pitch in the text is not the pitch on the elevation, the text is used: ${differ.join(', ')}.`, on: differ.map((t) => t.split(' (')[0]) });
 
   const roof: Roof = {
-    thickness: HEEL, faces, joints, part, walls,
+    thickness: HEEL, above: given.roofAbove ?? HEEL, faces, joints, part, walls,
     known: seen.flatMap((s, face) => (s ? [{ face, at: s.at, z: s.z }] : [])),
   };
   const gap = settle(roof, wallTop);
@@ -428,14 +431,24 @@ export function readRoof(d: Drawing, local: (p: P2) => P2, unit: number, walls: 
     const { under, down, pitch } = faces[face];
     return Math.abs(under[0][2] + roof.thickness - steep(pitch) * dot(down, minus(at, [under[0][0], under[0][1]])) - z);
   });
-  if (Math.max(0, ...off) > OFF) notes.push(`Roof heights on the elevations do not agree, by up to ${mm(Math.max(...off))} mm. Please check.`);
-  notes.push(hatched.length ? `${count(hatched.length, 'roof face')} from hatches${between.length ? `, ${between.length} from the lines` : ''}.` : `No roof hatch found, so each closed area between the roof lines is a roof face: ${faces.length}.`);
-  const guessed = faces.filter((f) => f.assumed).length;
-  if (guessed) notes.push(`Pitch ${DEFAULT_PITCH}\u00b0 is assumed on ${count(guessed, 'roof face')} with no pitch on the drawing.`);
+  if (Math.max(0, ...off) > OFF) notes.push({ text: `Roof heights on the elevations do not agree, by up to ${mm(Math.max(...off))} mm. Please check.` });
+  notes.push({ text: hatched.length ? `${count(hatched.length, 'roof face')} from hatches${between.length ? `, ${between.length} from the lines` : ''}.` : `No roof hatch found, so each closed area between the roof lines is a roof face: ${faces.length}.`, on: faces.map((f) => f.id), fix: `Hatch each roof area with ${PATTERN} in colour ${COLOR} on layer ${ROOF_LAYER}, then open the drawing again.` });
+  fromLayer.on = faces.map((f) => f.id);
+  const guessedOnes = faces.filter((f) => f.assumed || f.from === GIVEN);
+  const guessed = guessedOnes.length;
+  if (guessed) notes.push({
+    text: `${count(guessed, 'roof face has', 'roof faces have')} no pitch on the drawing, so ${DEFAULT_PITCH}\u00b0 is assumed.`,
+    on: guessedOnes.map((f) => f.id),
+    ask: { key: 'pitch', name: 'Roof pitch', value: DEFAULT_PITCH, min: 0, max: MAX_PITCH },
+  });
   const outwards = faces.filter((f) => f.downAssumed).length;
-  if (outwards) notes.push(`${count(outwards, 'roof face has', 'roof faces have')} no arrow, so ${outwards === 1 ? 'it is' : 'they are'} taken to fall to the outside walls.`);
+  if (outwards) notes.push({ text: `${count(outwards, 'roof face has', 'roof faces have')} no arrow, so ${outwards === 1 ? 'it is' : 'they are'} taken to fall to the outside walls.`, on: faces.filter((f) => f.downAssumed).map((f) => f.id), fix: 'Draw an arrow to the low side on each face that is wrong, then open the drawing again.' });
   const parts = [...new Set(part)];
-  if (parts.some((n) => !roof.known.some((k) => part[k.face] === n))) notes.push(`Roof height is assumed: ${HEEL} mm above the top of the outside walls.`);
-  if (gap > OFF) notes.push(`Some roof faces do not meet along the line between them, by up to ${mm(gap)} mm. Please check the pitches and arrows.`);
+  if (parts.some((n) => !roof.known.some((k) => part[k.face] === n))) notes.push({
+    text: `The roof height is assumed: the roof surface is ${HEEL} mm above the top of the outside walls.`,
+    on: faces.filter((_, i) => !roof.known.some((k) => part[k.face] === part[i])).map((f) => f.id),
+    ask: { key: 'roofAbove', name: 'Above the walls', value: HEEL, min: 0, max: 3000 },
+  });
+  if (gap > OFF) notes.push({ text: `Some roof faces do not meet along the line between them, by up to ${mm(gap)} mm. Please check the pitches and arrows.` });
   return roof;
 }

@@ -9,3 +9,5 @@ dist/
 *.pdf
 *.rvt
 *.ifc
+# saved projects have the drawing in them
+*.wallroof

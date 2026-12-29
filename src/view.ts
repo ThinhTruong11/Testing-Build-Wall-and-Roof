@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { ViewCube } from './cube';
 import { clipPlane, cutFaces, type Section } from './section';
-import { SLAB_THICKNESS, between, type House, type Leaf, type P2, type P3, type RoofFace } from './house';
+import { SLAB_THICKNESS, acrossWall, between, type House, type Leaf, type P2, type P3, type RoofFace } from './house';
 import { parapets } from './parapet';
 
 export type Tab = '3d' | 'plan';
@@ -20,6 +20,9 @@ const materials = { roof: material(0x7d878f), slab: material(0xb9c0c5), planWall
 // The openings themselves: not seen until picked, but there to be clicked on.
 const paneMaterial = new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide });
 const pickedPane = new THREE.MeshBasicMaterial({ color: 0xd9604c, transparent: true, opacity: 0.35, side: THREE.DoubleSide, depthWrite: false });
+/** parts lit up from the notes, seen through what is in front of them */
+const litMaterial = new THREE.MeshBasicMaterial({ color: 0xf08a00, transparent: true, opacity: 0.4, depthTest: false, depthWrite: false });
+const litEdgeMaterial = new THREE.LineBasicMaterial({ color: 0xb35c00, transparent: true, depthTest: false });
 const edgeMaterial = new THREE.LineBasicMaterial({ color: 0x3a444c });
 const cutMaterial = new THREE.MeshBasicMaterial({ color: 0x4a565f, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
 const cutEdgeMaterial = new THREE.LineBasicMaterial({ color: 0x1d262c });
@@ -65,14 +68,6 @@ function leafGeometry({ stations, base }: Leaf): THREE.BufferGeometry {
   return polygons(faces);
 }
 
-/** One solid from the first layer to the last, with the cavity between them filled. */
-function acrossWall(solid: Leaf[]): Leaf {
-  const [a, b] = [solid[0], solid[solid.length - 1]];
-  const wide = (l: Leaf, m: Leaf) => Math.hypot(l.stations[0].p[0] - m.stations[0].q[0], l.stations[0].p[1] - m.stations[0].q[1]);
-  const [low, high] = wide(a, b) >= wide(b, a) ? [a, b] : [b, a];
-  return { ...a, stations: low.stations.map((s, i) => ({ ...s, q: high.stations[i].q })) };
-}
-
 /** A direction as angles, with Z up. */
 const angles = (v: THREE.Vector3) => new THREE.Spherical().setFromVector3(new THREE.Vector3(v.x, v.z, -v.y));
 
@@ -94,6 +89,8 @@ export class HouseView {
   private shown: Record<Part, boolean> = { walls: true, roof: true, slab: true, grid: true };
   private tab: Tab = '3d';
   private selected: string | null = null;
+  private lit = new Set<string>();
+  private lights = new THREE.Group();
   private house: House | null = null;
   private section: Section | null = null;
   private cut = new THREE.Group();
@@ -108,7 +105,7 @@ export class HouseView {
     this.scene.background = new THREE.Color(0xf4f6f7);
     const sun = new THREE.DirectionalLight(0xffffff, 2.2);
     sun.position.set(-6, -12, 14);
-    this.scene.add(new THREE.HemisphereLight(0xffffff, 0x9aa4ab, 1.7), sun, ...Object.values(this.groups), this.panes, this.cut, this.ruler);
+    this.scene.add(new THREE.HemisphereLight(0xffffff, 0x9aa4ab, 1.7), sun, ...Object.values(this.groups), this.panes, this.cut, this.lights, this.ruler);
     this.ruler.renderOrder = 2;
     this.ruler.frustumCulled = false;
     this.renderer.localClippingEnabled = true;
@@ -146,6 +143,7 @@ export class HouseView {
   /** Show a house, or an empty drawing area. */
   setHouse(h: House | null) {
     this.selected = null;
+    this.lit.clear();
     this.rebuild(h);
     this.look(HOME, false);
     this.fitPlan();
@@ -186,6 +184,28 @@ export class HouseView {
   select(id: string | null) {
     this.selected = id;
     this.paint();
+  }
+
+  /** Light up parts in the model and on the plan, also where something is in front of them. */
+  light(ids: string[]) {
+    this.lit = new Set(ids);
+    this.paint();
+  }
+
+  private paintLights() {
+    this.lights.clear();
+    for (const g of [this.groups.walls, this.groups.roof, this.panes]) g.children.forEach((o, i) => {
+      if (!(o instanceof THREE.Mesh) || !this.lit.has(o.userData.id)) return;
+      // these share their shapes with the model, so there is nothing of their own to dispose of
+      const mesh = new THREE.Mesh(o.geometry, litMaterial);
+      mesh.renderOrder = 1;
+      this.lights.add(mesh);
+      const next = g.children[i + 1];
+      if (!(next instanceof THREE.LineSegments)) return;
+      const edges = new THREE.LineSegments(next.geometry, litEdgeMaterial);
+      edges.renderOrder = 1;
+      this.lights.add(edges);
+    });
   }
 
   /** A line on the floor between two points, with a tick at each end; null takes it away. */
@@ -325,6 +345,16 @@ export class HouseView {
     this.draw();
   }
 
+  /** The house as triangles and edges in mm, for a file that shows it on its own. */
+  model(): { part: string; color: number; faces: number[]; edges: number[] }[] {
+    const mm = (g: THREE.BufferGeometry) => Array.from(g.getAttribute('position').array, (v) => Math.round(v / MM));
+    return (['walls', 'roof', 'slab'] as const).flatMap((part) => {
+      const { children } = this.groups[part];
+      // each mesh is followed by its edges
+      return children.flatMap((o, i) => (o instanceof THREE.Mesh ? [{ part, color: (o.userData.base as THREE.MeshLambertMaterial).color.getHex(), faces: mm(o.geometry), edges: mm((children[i + 1] as THREE.LineSegments).geometry) }] : []));
+    });
+  }
+
   private bounds() {
     if (!this.house) return { centre: new THREE.Vector3(6, 4, 0), radius: 8 };
     const box = new THREE.Box3().setFromObject(this.groups.walls);
@@ -364,6 +394,7 @@ export class HouseView {
     this.panes.visible = this.groups.walls.visible;
     for (const o of this.panes.children) (o as THREE.Mesh).material = o.userData.id === this.selected ? pickedPane : paneMaterial;
     this.paintCut();
+    this.paintLights();
     this.draw();
   }
 

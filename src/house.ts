@@ -68,6 +68,14 @@ export interface Opening {
 export const between = (solid: Leaf[], base: number, top: number): Leaf[] =>
   solid.map((l) => ({ ...l, base, stations: l.stations.map((s) => ({ ...s, top: Math.min(top, s.top) })) }));
 
+/** One solid from the first layer to the last, with the cavity between them filled. */
+export function acrossWall(solid: Leaf[]): Leaf {
+  const [a, b] = [solid[0], solid[solid.length - 1]];
+  const wide = (l: Leaf, m: Leaf) => Math.hypot(l.stations[0].p[0] - m.stations[0].q[0], l.stations[0].p[1] - m.stations[0].q[1]);
+  const [low, high] = wide(a, b) >= wide(b, a) ? [a, b] : [b, a];
+  return { ...a, stations: low.stations.map((s, i) => ({ ...s, q: high.stations[i].q })) };
+}
+
 /** The wall left under and over an opening. */
 export function wallAround(solid: Leaf[], sill: number, head: number): Leaf[] {
   const top = Math.max(0, ...solid.flatMap((l) => l.stations.map((s) => s.top)));
@@ -115,6 +123,8 @@ export interface Joint { a: number; b: number; from: P2; to: P2 }
 
 export interface Roof {
   thickness: number;
+  /** the surface above the top of the walls, at its lowest place over them, when no elevation gives its height */
+  above: number;
   faces: RoofFace[];
   /** null for the sample house, whose roof cannot be changed */
   joints: Joint[] | null;
@@ -132,6 +142,33 @@ export const slopeArea = (f: RoofFace) => Math.abs(f.plan.reduce((sum, [x, y], i
   return sum + x * q - p * y;
 }, 0)) / 2e6 / Math.cos((f.pitch * Math.PI) / 180);
 
+/** What the user has filled in where the drawing does not say. */
+export interface Given {
+  /** mm in one drawing unit */
+  unit?: number;
+  wallHeight?: number;
+  pitch?: number;
+  /** the roof surface above the top of the walls */
+  roofAbove?: number;
+  /** short pieces that are a wall, or are not, by their place */
+  pieces?: Record<string, boolean>;
+  /** gaps with nothing written by them that are a door, or are not, by their place */
+  doors?: Record<string, boolean>;
+}
+/** What is asked, when it is more than yes or no: value is what the app assumes, and the user fills in another after No. */
+export type Ask =
+  | { key: 'wallHeight' | 'pitch' | 'roofAbove'; name: string; value: number; min: number; max: number }
+  | { key: 'unit'; value: number }
+  | { key: 'pieces' | 'doors'; place: string };
+/** Something to check, answered yes or no. Fix tells what to do when it is wrong. */
+export interface Note {
+  text: string;
+  ask?: Ask;
+  fix?: string;
+  /** the parts it is about, by id, to light up */
+  on?: string[];
+}
+
 export interface House {
   length: number;
   width: number;
@@ -147,7 +184,7 @@ export interface House {
   /** the highest point above the floor */
   top: number;
   /** what the user should know about how the drawing was read */
-  notes: string[];
+  notes: Note[];
 }
 
 export const ROOF_THICKNESS = 200;
@@ -222,7 +259,7 @@ export function sampleHouse(roof: RoofShape = 'gable'): House {
   return {
     length: h.length, width: h.width, walls: sampleWalls(h), openings: null, slab: true,
     roof: {
-      thickness: ROOF_THICKNESS, joints: null, part: faces.map(() => 0), known: [], walls: [],
+      thickness: ROOF_THICKNESS, above: ROOF_THICKNESS, joints: null, part: faces.map(() => 0), known: [], walls: [],
       faces: faces.map((under, i): RoofFace => {
         // the way down, from the heights of three corners
         const [a, b, c] = under;

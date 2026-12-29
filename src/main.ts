@@ -3,15 +3,20 @@ import { Vector3 } from 'three';
 import './style.css';
 import { commandLine, CommandError, type Command } from './command';
 import { DrawingError, readDxf, type Drawing } from './dxf';
-import { sampleHouse, slopeArea, type House, type Opening, type OpeningKind, type P2, type RoofFace, type Wall } from './house';
+import { planLines, toDxf } from './export';
+import { canPick, download, fileName, pickOpen, pickSave, write, type FileHandle } from './files';
+import { sampleHouse, slopeArea, type Ask, type Given, type House, type Note, type Opening, type OpeningKind, type P2, type RoofFace, type Wall } from './house';
 import { lineLayers, wallLayers, type LayerChoice } from './layers';
 import { moveOpening, reach, toCorner } from './move';
 import { DOOR_HEAD, WINDOW_HEAD, WINDOW_SILL } from './openings';
+import { planPdf } from './pdf';
+import { PROJECT_FILE, readProject, writeProject } from './project';
 import { MAX_PITCH, OFF, roofTop, settle } from './roof';
-import { loadOpenings, loadPitches, matchOpenings, matchPitches, openingToSave, putBack, saveOpenings, savePitches, toSave, type SavedOpening, type SavedPitch } from './saved';
+import { goodChecks, loadChecks, loadOpenings, loadPitches, matchOpenings, matchPitches, openingToSave, putBack, saveChecks, saveOpenings, savePitches, toSave, type Checks, type SavedOpening, type SavedPitch, type Store } from './saved';
 import type { Section, SectionPlane } from './section';
 import { parapets } from './parapet';
 import { HouseView, type Part, type Tab } from './view';
+import viewer from './viewer.html?raw';
 import { readWalls } from './walls';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -41,24 +46,30 @@ type Drawn = Pick<Opening, 'kind' | 'sill' | 'head' | 'assumed' | 'from' | 'shif
 /** changed openings, as they were read from the drawing */
 const drawn = new Map<Opening, Drawn>();
 
-/** the file that is open, and the changes saved for it that fit nothing on this drawing */
+/** the drawing that is open, and the changes saved for it that fit nothing on it */
 let openFile = '';
+/** where changes are kept as they are made: a project keeps them only when it is saved */
+let store: Store = localStorage;
 let noPlace: SavedOpening[] = [];
 let noFace: SavedPitch[] = [];
 const NOT_KEPT = 'This browser does not let the change be saved, so it is lost when the file is closed.';
 
 const asDrawn = (o: Opening): Drawn => ({ kind: o.kind, sill: o.sill, head: o.head, assumed: o.assumed, from: o.from, shift: o.shift });
-const keepOpenings = () => saveOpenings(localStorage, openFile, [...noPlace, ...[...drawn].map(([o, was]) => openingToSave(o, was))]);
+const openingsNow = () => [...noPlace, ...[...drawn].map(([o, was]) => openingToSave(o, was))];
+function keepOpenings(): boolean {
+  setChanged(true);
+  return saveOpenings(store, openFile, openingsNow());
+}
 
 /** Puts back the doors and windows changed the last time this file was open, and says so. */
-function lastOpenings(h: House): string[] {
-  const found = matchOpenings(h, h.openings ? loadOpenings(localStorage, openFile) : []);
+function lastOpenings(h: House, again: SavedOpening[] | null = null): string[] {
+  const found = matchOpenings(h, h.openings ? again ?? loadOpenings(store, openFile) : [], !!again);
   noPlace = found.noPlace;
   for (const { opening } of found.use) drawn.set(opening, asDrawn(opening));
   const short = putBack(h, found.use);
   const count = (n: number) => `${n} ${n === 1 ? 'opening' : 'openings'}`;
   return [
-    ...(found.use.length ? [`${count(found.use.length)} put back as you changed ${found.use.length === 1 ? 'it' : 'them'} last time: ${found.use.map((u) => u.opening.id).join(', ')}.`] : []),
+    ...(found.use.length && !again ? [`${count(found.use.length)} put back as you changed ${found.use.length === 1 ? 'it' : 'them'} last time: ${found.use.map((u) => u.opening.id).join(', ')}.`] : []),
     ...(short.length ? [`Could not be moved all the way to the place you gave: ${short.map((o) => o.id).join(', ')}. Please check.`] : []),
     ...(found.redrawn ? [`The drawing now gives another type or size on ${count(found.redrawn)} you had changed: the drawing is used.`] : []),
     ...(noPlace.length ? [`A change you made before to ${count(noPlace.length)} is not used: this drawing has no opening of that width there.`] : []),
@@ -141,8 +152,10 @@ const drawnFaces = new Map<RoofFace, DrawnFace>();
 /** a new pitch goes on every face of this roof at the same pitch, or on the one picked */
 let wholeRoof = true;
 
+const pitchesNow = () => [...noFace, ...[...drawnFaces].map(([f, was]) => toSave(f, was.pitch))];
 function keepPitches(): boolean {
-  return savePitches(localStorage, openFile, [...noFace, ...[...drawnFaces].map(([f, was]) => toSave(f, was.pitch))]);
+  setChanged(true);
+  return savePitches(store, openFile, pitchesNow());
 }
 
 function changePitch(f: RoofFace, pitch: number) {
@@ -151,10 +164,10 @@ function changePitch(f: RoofFace, pitch: number) {
 }
 
 /** Puts back the pitches changed the last time this file was open, and says so. */
-function lastPitches(h: House): string[] {
+function lastPitches(h: House, again: SavedPitch[] | null = null): string[] {
   noFace = [];
   if (!h.roof?.joints) return [];
-  const found = matchPitches(h.roof.faces, loadPitches(localStorage, openFile));
+  const found = matchPitches(h.roof.faces, again ?? loadPitches(store, openFile), !!again);
   noFace = found.noFace;
   for (const { face, pitch } of found.use) changePitch(face, pitch);
   const count = (n: number) => `${n} roof ${n === 1 ? 'face' : 'faces'}`;
@@ -162,7 +175,7 @@ function lastPitches(h: House): string[] {
   if (found.use.length) {
     const gap = settle(h.roof, h.wallHeight);
     h.top = roofTop(h.roof);
-    notes.push(`${count(found.use.length)} put back to the pitch you gave last time.`);
+    if (!again) notes.push(`${count(found.use.length)} put back to the pitch you gave last time.`);
     if (gap > OFF) notes.push(`With that pitch some roof faces do not meet along the line between them, by up to ${mm(gap)}.`);
   }
   if (found.redrawn) notes.push(`The drawing now gives another pitch on ${count(found.redrawn)} you had changed: the drawing is used.`);
@@ -339,7 +352,10 @@ function setName(name: string) {
   nameBox.value = name;
   document.title = `${name} - Wall and Roof`;
 }
-nameBox.addEventListener('change', () => setName(nameBox.value.trim() || 'Untitled house'));
+nameBox.addEventListener('change', () => {
+  setName(nameBox.value.trim() || 'Untitled house');
+  setChanged(true);
+});
 nameBox.addEventListener('keydown', (e) => { if (e.key === 'Enter') nameBox.blur(); });
 
 function pitches(faces: RoofFace[]): string {
@@ -352,7 +368,7 @@ function renderFound() {
   const h = house;
   const closed = h ? parapets(h).length : 0;
   $('found').replaceChildren(...rows([
-    ['Walls', h ? String(h.walls.length) : '-'],
+    ['Walls', h ? String(h.walls.filter((w) => w.leaves.length).length) : '-'],
     ...(h?.openings ? ([['Windows', 'window'], ['Doors', 'door'], ['Doorways', 'doorway'], ['Open gaps', 'gap']] as const).map(([name, kind]): [string, string] => [name, String(h.openings!.filter((o) => o.kind === kind).length)]) : []),
     ...(closed ? [['Parapet walls', String(closed)] as [string, string]] : []),
     ['Wall height', h ? mm(h.wallHeight) + (h.heightAssumed ? ' (assumed)' : '') : '-'],
@@ -360,6 +376,214 @@ function renderFound() {
     ...(h?.roof ? [['Roof faces', String(h.roof.faces.length)], ['Roof pitch', pitches(h.roof.faces)], ['Top of roof', mm(h.top)]] as [string, string][] : []),
   ]));
 }
+
+// ---- warning notes: what the app had to guess or could not read, for the user to answer
+/** what was put back from the last time this file was open */
+let last: string[] = [];
+let checks: Checks = goodChecks(null);
+const UNITS: [string, number][] = [['Millimetres', 1], ['Centimetres', 10], ['Metres', 1000], ['Inches', 25.4], ['Feet', 304.8]];
+
+/** Reads the drawing again with what the user has filled in, and puts the changes made by hand back on. */
+function readAgain(given: Given): boolean {
+  if (!doc?.read) return false;
+  const h = readWalls(doc.read.drawing, doc.read.choice, given);
+  if (!h) return false;
+  const [openings, faces] = [openingsNow(), pitchesNow()];
+  house = h;
+  checks.given = given;
+  drawn.clear();
+  drawnFaces.clear();
+  last = [...lastOpenings(h, openings), ...lastPitches(h, faces)];
+  keepOpenings();
+  keepPitches();
+  if (![...h.walls.filter((w) => w.leaves.length), ...(h.openings ?? []), ...(h.roof?.faces ?? []), ...parapets(h)].some((x) => x.id === selected)) selected = null;
+  view.select(selected);
+  view.rebuild(h);
+  renderFound();
+  renderSection();
+  renderSelected();
+  return true;
+}
+
+/** the answers on screen; they are used once saved */
+let draft: Checks = goodChecks(null);
+let unsaved = false;
+/** the note whose parts are lit up */
+let lit: string | null = null;
+
+const noteKey = ({ text, ask }: Note) => (!ask ? text : 'place' in ask ? `${ask.key} ${ask.place}` : ask.key);
+
+/** null until the user has answered */
+function answerTo(note: Note): boolean | null {
+  const { ask } = note;
+  if (ask && 'place' in ask) return draft.given[ask.key]?.[ask.place] ?? null;
+  if (ask && draft.given[ask.key] !== undefined) return false;
+  return draft.answers[noteKey(note)] ?? null;
+}
+
+/** Nothing is left to do: it is right, or the right number or answer is given. */
+const settled = (note: Note) => answerTo(note) === true || (answerTo(note) === false && !!note.ask && ('place' in note.ask || draft.given[note.ask.key] !== undefined));
+
+function answer(note: Note, value: boolean | null) {
+  const { ask } = note;
+  if (ask && 'place' in ask) {
+    const places = { ...draft.given[ask.key] };
+    if (value === null) delete places[ask.place];
+    else places[ask.place] = value;
+    draft.given[ask.key] = places;
+  } else {
+    if (ask) delete draft.given[ask.key];
+    if (value === null) delete draft.answers[noteKey(note)];
+    else draft.answers[noteKey(note)] = value;
+  }
+  unsaved = true;
+  const active = document.activeElement?.id;
+  renderNotes();
+  // after No the number is next
+  const box = value === false && document.getElementById(`${active?.replace(/-no$/, '')}-value`);
+  if (box || active) (box || document.getElementById(active!))?.focus();
+}
+
+/** Lights up what a note is about, in the model and on the plan. */
+function light(note: Note | null) {
+  const key = note && noteKey(note);
+  if (key === lit) return;
+  lit = key;
+  if (note && selected) {
+    selected = null;
+    view.select(null);
+    renderSelected();
+  }
+  view.light(note?.on ?? []);
+  renderAnswers();
+}
+
+/** Keeps the answers, and builds the model and the plan again with them. */
+function saveNotes(): boolean {
+  if (!unsaved) return true;
+  const next = goodChecks(draft);
+  const rebuild = JSON.stringify(next.given) !== JSON.stringify(goodChecks(checks).given);
+  if (rebuild && !readAgain(next.given)) {
+    notice('That does not work for this drawing', 'No walls can be read with these answers, so nothing is changed.', 'problem');
+    return false;
+  }
+  checks = next;
+  draft = structuredClone(next);
+  unsaved = false;
+  light(null);
+  setChanged(true);
+  renderNotes();
+  if (saveChecks(store, openFile, checks)) notice('Warning notes saved', rebuild ? 'The 3D model and the floor plan are updated.' : 'Nothing in the model had to change.');
+  else notice('The answers are used but not kept', NOT_KEPT, 'problem');
+  return true;
+}
+
+function tickBox(id: string, name: string, on: boolean, change: (on: boolean) => void) {
+  const [label, box] = [document.createElement('label'), document.createElement('input')];
+  Object.assign(box, { id, type: 'checkbox', checked: on });
+  box.addEventListener('change', () => change(box.checked));
+  label.append(box, name);
+  return label;
+}
+
+/** The box for the right number, or the list of units, shown after No. */
+function valueBox(id: string, ask: Exclude<Ask, { place: string }>): HTMLElement {
+  const label = document.createElement('label');
+  const { key } = ask;
+  const take = (v: number | undefined) => {
+    if (v === undefined) delete draft.given[key];
+    else draft.given[key] = v;
+    // emptied, it is still a No
+    draft.answers[key] = false;
+    unsaved = true;
+    renderAnswers();
+  };
+  const now = draft.given[key];
+  if (ask.key === 'unit') {
+    const pick = document.createElement('select');
+    pick.id = id;
+    pick.append(new Option('Choose', ''), ...UNITS.filter(([, mm]) => mm !== ask.value).map(([name, mm]) => new Option(name, String(mm), false, mm === now)));
+    pick.addEventListener('change', () => take(pick.value ? Number(pick.value) : undefined));
+    label.append('Drawing unit', pick);
+    return label;
+  }
+  const { min, max } = ask;
+  const box = document.createElement('input');
+  Object.assign(box, { id, type: 'number', min: String(min), max: String(max), step: key === 'pitch' ? '0.5' : '10', value: String(now ?? ''), placeholder: String(ask.value) });
+  const read = () => (Number.isNaN(box.valueAsNumber) ? undefined : Math.min(max, Math.max(min, box.valueAsNumber)));
+  box.addEventListener('input', () => take(read()));
+  box.addEventListener('change', () => (box.value = String(read() ?? '')));
+  label.append(ask.name, box, key === 'pitch' ? '\u00b0' : 'mm');
+  return label;
+}
+
+function noteRow(note: Note, i: number): HTMLElement {
+  const { text, ask, fix, on = [] } = note;
+  const now = answerTo(note);
+  const li = document.createElement('li');
+  const row = document.createElement('div');
+  row.className = 'answer';
+  row.setAttribute('role', 'group');
+  row.setAttribute('aria-label', text);
+  row.append(tickBox(`note-${i}-yes`, 'Yes', now === true, (yes) => answer(note, yes ? true : null)), tickBox(`note-${i}-no`, 'No', now === false, (no) => answer(note, no ? false : null)));
+  if (now === false && ask && !('place' in ask)) row.append(valueBox(`note-${i}-value`, ask));
+  li.append(text, row);
+  const isDoor = ask?.key === 'doors' && now === true;
+  if ((now === false && !ask) || isDoor) {
+    const p = document.createElement('p');
+    p.className = isDoor ? 'fix good' : 'fix';
+    // doors, windows and roof faces can be changed here
+    const parts = fix ? [] : on.filter((id) => !id.startsWith('Wall '));
+    p.textContent = isDoor ? 'Pick it to change its type, size or place:' : fix ?? (parts.length ? 'Pick one to change it, then tick Yes:' : 'Correct this on the drawing, then open it again.');
+    li.append(p);
+    if (parts.length) {
+      const list = document.createElement('div');
+      list.className = 'parts';
+      list.append(...parts.map((id) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = id;
+        b.addEventListener('click', (e) => {
+          e.stopPropagation();
+          view.onSelect(id);
+          $('selected').scrollIntoView({ block: 'nearest' });
+        });
+        return b;
+      }));
+      li.append(list);
+    }
+  }
+  li.addEventListener('focusin', () => light(note));
+  li.addEventListener('click', () => light(note));
+  return li;
+}
+
+function renderNotes() {
+  $('warnings').hidden = !house?.notes.length && !last.length;
+  $('notes').replaceChildren(...last.map((text) => {
+    const li = document.createElement('li');
+    li.textContent = text;
+    return li;
+  }), ...(house?.notes ?? []).map(noteRow));
+  renderAnswers();
+}
+
+/** The colours, the count and the Save button. */
+function renderAnswers() {
+  const notes = house?.notes ?? [];
+  const rows = [...$('notes').children].slice(last.length);
+  notes.forEach((n, i) => {
+    if (rows[i]) rows[i].className = [settled(n) ? 'yes' : answerTo(n) === false ? 'no' : '', noteKey(n) === lit ? 'lit' : ''].join(' ').trim();
+  });
+  const left = notes.filter((n) => !settled(n)).length;
+  $('warning-count').textContent = left ? `${left} to check` : 'All checked';
+  $('warning-count').className = left ? '' : 'all';
+  $<HTMLButtonElement>('notes-save').disabled = !unsaved;
+  $('notes-state').textContent = unsaved ? 'Not saved yet' : left ? `${left} to check` : 'All checked';
+}
+
+$('notes-save').addEventListener('click', () => saveNotes());
+$('warnings').addEventListener('toggle', () => { if (!$<HTMLDetailsElement>('warnings').open) light(null); });
 
 /** Show a house, or the start screen with a message. */
 function show(h: House | null, name: string, source: string, title = '', text = '') {
@@ -370,21 +594,25 @@ function show(h: House | null, name: string, source: string, title = '', text = 
   wholeRoof = true;
   distances = {};
   asking = null;
-  openFile = source;
-  const last = h ? [...lastOpenings(h), ...lastPitches(h)] : [];
+  openFile = doc?.source ?? source;
+  last = h ? [...lastOpenings(h), ...lastPitches(h)] : [];
   setName(name);
   view.setHouse(h);
-  $('source').textContent = source;
+  shown = source;
+  setChanged(false);
+  notice('');
+  for (const id of ['save', 'save-as']) $<HTMLButtonElement>(id).disabled = !h || !doc;
+  all<HTMLButtonElement>('[id^=export-]').forEach((b) => (b.disabled = !h));
   $('empty').hidden = !!h;
   $('empty-title').textContent = title;
   $('empty-text').textContent = text;
   $('layer-form').hidden = true;
   renderFound();
-  $('notes').replaceChildren(...[...last, ...(h?.notes ?? [])].map((note) => {
-    const li = document.createElement('li');
-    li.textContent = note;
-    return li;
-  }));
+  $<HTMLDetailsElement>('warnings').open = false;
+  draft = structuredClone(checks);
+  unsaved = false;
+  lit = null;
+  renderNotes();
   renderSelected();
   renderSection();
 }
@@ -429,14 +657,160 @@ function setTab(next: Tab) {
   renderSection();
 }
 
+// ---- files
+/** the drawing the house was read from, as it goes into a project; null for the sample house */
+let doc: { text: string; source: string; layer: string | null; read?: { drawing: Drawing; choice: LayerChoice } } | null = null;
+/** the project file that is open; its handle is null when the browser cannot write to it */
+let project: { handle: FileHandle | null } | null = null;
+/** the file name shown at the top */
+let shown = '';
+let changed = false;
+
+/** Notes whether the project has changes that are not in its file yet. */
+function setChanged(on: boolean) {
+  changed = on;
+  $('source').textContent = shown + (project && changed ? ' (changes not saved)' : '');
+}
+
+let noticeTimer = 0;
+/** Tells how saving or exporting went, over the drawing area. Good news goes away by itself; a problem stays. */
+function notice(title: string, text = '', how: 'busy' | 'done' | 'problem' = 'done') {
+  clearTimeout(noticeTimer);
+  const box = $('notice');
+  box.className = `notice ${how}`;
+  if (!title) return box.replaceChildren();
+  const [words, head, close] = [document.createElement('div'), document.createElement('b'), document.createElement('button')];
+  head.textContent = title;
+  words.append(head, text);
+  close.textContent = '\u00d7';
+  close.setAttribute('aria-label', 'Close this message');
+  close.addEventListener('click', () => notice(''));
+  box.replaceChildren(words, ...(how === 'busy' ? [] : [close]));
+  if (how === 'done') noticeTimer = window.setTimeout(() => notice(''), 10_000);
+}
+
+/** A number still being typed counts too: leaving its box takes it in. */
+async function finishTyping() {
+  if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
+  await new Promise((done) => setTimeout(done, 20));
+}
+
+/** Runs something from the File menu, one at a time, and tells of anything that goes wrong. */
+let busy = false;
+async function fileJob(name: string, job: () => Promise<void>) {
+  if (busy) return;
+  busy = true;
+  try {
+    await job();
+  } catch (e) {
+    console.error(e);
+    notice(`${name} did not work`, 'The file may be open in another program, or the folder may not allow it.', 'problem');
+  } finally {
+    busy = false;
+  }
+}
+
 const file = $<HTMLInputElement>('file');
-for (const id of ['open', 'open-main']) $(id).addEventListener('click', () => file.click());
+const open = () => fileJob('Open', async () => {
+  if (!canPick()) return file.click();
+  const handle = await pickOpen('Drawing or project', '.dxf', '.dwg', PROJECT_FILE);
+  if (handle) await openPicked(await handle.getFile(), handle);
+});
+
+const save = (as: boolean) => fileJob('Save', async () => {
+  if (!house || !doc) return;
+  await finishTyping();
+  if (!saveNotes()) return;
+  const wanted = fileName(nameBox.value, PROJECT_FILE);
+  let handle = as ? null : (project?.handle ?? null);
+  if (!handle && canPick()) {
+    handle = await pickSave('Wall and Roof project', wanted);
+    if (!handle) return;
+  }
+  const text = writeProject({ name: nameBox.value, source: doc.source, drawing: doc.text, layer: doc.layer, openings: openingsNow(), pitches: pitchesNow(), checks });
+  if (handle) await write(handle, text);
+  else download(wanted, text);
+  project = { handle };
+  shown = handle?.name ?? wanted;
+  setChanged(false);
+  notice('Project saved', handle ? handle.name : `${wanted}, in your Downloads folder`);
+});
+
+/** Saves an exported file where the user picks. make gives null when it could not be made and has said so. */
+async function exportFile(about: string, ending: string, make: () => Promise<Blob | string | null>, also = '') {
+  const wanted = fileName(nameBox.value, ending);
+  // asked for first, as a browser only shows this window right after a click
+  const handle = canPick() ? await pickSave(about, wanted) : null;
+  if (canPick() && !handle) return;
+  const data = await make();
+  if (data === null) {
+    // picking a new name has made an empty file
+    if (handle && !(await handle.getFile()).size) await handle.remove?.();
+    return;
+  }
+  if (handle) await write(handle, data);
+  else download(wanted, data);
+  notice(`Export to ${about} finished`, `${handle ? handle.name : `${wanted}, in your Downloads folder`}${also}`);
+}
+
+const exportDwg = () => fileJob('Export', async () => {
+  if (!house) return;
+  await finishTyping();
+  const dxf = toDxf(planLines(house));
+  const server = await fetch('/api/dwg').then((r) => r.json()).catch(() => null);
+  if (!server?.dwg) {
+    return exportFile('DXF', '.dxf', async () => dxf, '. AutoCAD 2018 or later was not found on this computer, so this is a DXF. Open it in AutoCAD and save it as DWG.');
+  }
+  await exportFile('DWG', '.dwg', async () => {
+    notice('Exporting to DWG...', 'AutoCAD is writing the file. This takes a few seconds.', 'busy');
+    const answer = await fetch('/api/dwg', { method: 'POST', headers: { 'Content-Type': 'application/dxf' }, body: dxf }).catch(() => null);
+    if (answer?.ok) return answer.blob();
+    notice('Export to DWG did not work', 'AutoCAD did not write the file. Please try again.', 'problem');
+    return null;
+  });
+});
+
+const exportPdf = () => fileJob('Export', async () => {
+  if (!house) return;
+  await finishTyping();
+  await exportFile('PDF', '.pdf', async () => planPdf(house!, nameBox.value));
+});
+
+/** One web page with the model in it. It opens in any browser, also with no internet. */
+const export3d = () => fileJob('Export', async () => {
+  if (!house) return;
+  await finishTyping();
+  // no "<" is left in it, so a name cannot end the script
+  const model = JSON.stringify({ name: nameBox.value, pieces: view.model() }).replace(/</g, '\\u003c');
+  await exportFile('3D Model', '.html', async () => viewer.replace('__MODEL__', () => model));
+});
+
+for (const id of ['open', 'open-main']) $(id).addEventListener('click', open);
+$('save').addEventListener('click', () => save(false));
+$('save-as').addEventListener('click', () => save(true));
+$('export-dwg').addEventListener('click', exportDwg);
+$('export-pdf').addEventListener('click', exportPdf);
+$('export-3d').addEventListener('click', export3d);
+$('file-menu').addEventListener('click', () => $('file-menu').hidePopover());
+addEventListener('keydown', (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+  const key = e.key.toLowerCase();
+  if (key !== 's' && (key !== 'o' || e.shiftKey)) return;
+  e.preventDefault();
+  if (key === 'o') open();
+  else save(e.shiftKey);
+});
+addEventListener('beforeunload', (e) => {
+  if ((project && changed) || unsaved) e.preventDefault();
+});
 
 /** The drawing waiting for the user to say which layer is the walls. */
 let asking: { drawing: Drawing; name: string; source: string } | null = null;
 
 function build(drawing: Drawing, choice: LayerChoice, name: string, source: string) {
-  const h = readWalls(drawing, choice);
+  checks = loadChecks(store, doc!.source);
+  doc!.read = { drawing, choice };
+  const h = readWalls(drawing, choice, checks.given);
   if (h) return show(h, name, source);
   askLayer(drawing, name, source, `No walls found on layer ${choice.layers.join(', ')}. A wall needs 2 lines side by side, 65 to 400 mm apart.`);
 }
@@ -450,28 +824,59 @@ function askLayer(drawing: Drawing, name: string, source: string, text: string) 
 
 $('layer-form').addEventListener('submit', (e) => {
   e.preventDefault();
-  if (asking) build(asking.drawing, { layers: [$<HTMLSelectElement>('layer').value], unsure: false }, asking.name, asking.source);
+  if (!asking || !doc) return;
+  doc.layer = $<HTMLSelectElement>('layer').value;
+  build(asking.drawing, { layers: [doc.layer], unsure: false }, asking.name, asking.source);
 });
 
-file.addEventListener('change', async () => {
-  const f = file.files?.[0];
-  // cleared so the same file can be picked again
-  file.value = '';
-  if (!f) return;
-  const name = f.name.replace(/\.[^.]+$/, '');
+const mayLeave = () => {
+  const what = project && changed ? 'The changes to this project' : unsaved ? 'The answers in Warning notes' : null;
+  return !what || confirm(`${what} are not saved. Leave them and go on?`);
+};
+
+/** Opens a drawing or a saved project. */
+async function openPicked(f: File, handle: FileHandle | null) {
+  if (!mayLeave()) return;
+  let name = f.name.replace(/\.[^.]+$/, '');
   try {
     if (/\.dwg$/i.test(f.name)) throw new DrawingError('DWG files cannot be read. In AutoCAD, use Save As and pick DXF, then open that file.');
-    const drawing = readDxf(await f.text());
+    const text = await f.text();
+    const saved = f.name.toLowerCase().endsWith(PROJECT_FILE) ? readProject(text) : null;
+    const drawing = readDxf(saved?.drawing ?? text);
     if (!drawing.segments.length) throw new DrawingError('This file has no straight lines in its model space.');
-    const choice = wallLayers(drawing);
+    doc = { text: saved?.drawing ?? text, source: saved?.source ?? f.name, layer: saved?.layer ?? null };
+    project = saved && { handle };
+    store = localStorage;
+    if (saved) {
+      name = saved.name;
+      const kept = new Map<string, string>();
+      store = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => void kept.set(k, v), removeItem: (k) => void kept.delete(k) };
+      saveOpenings(store, doc.source, saved.openings);
+      savePitches(store, doc.source, saved.pitches);
+      saveChecks(store, doc.source, saved.checks);
+    }
+    const choice = doc.layer ? { layers: [doc.layer], unsure: false } : wallLayers(drawing);
     if (choice) build(drawing, choice, name, f.name);
     else askLayer(drawing, name, f.name, 'No layer name in this drawing says it is the walls. Pick it from the list.');
   } catch (e) {
     if (!(e instanceof DrawingError)) console.error(e);
-    show(null, name, f.name, 'This drawing could not be read', e instanceof DrawingError ? e.message : 'Something went wrong while reading it.');
+    doc = project = null;
+    show(null, name, f.name, 'This file could not be read', e instanceof DrawingError ? e.message : 'Something went wrong while reading it.');
   }
+}
+
+file.addEventListener('change', () => {
+  const f = file.files?.[0];
+  // cleared so the same file can be picked again
+  file.value = '';
+  if (f) openPicked(f, null);
 });
-$('sample').addEventListener('click', () => show(sampleHouse(), 'Sample house', 'Made up, not from a drawing'));
+$('sample').addEventListener('click', () => {
+  if (!mayLeave()) return;
+  doc = project = null;
+  store = localStorage;
+  show(sampleHouse(), 'Sample house', 'Made up, not from a drawing');
+});
 
 all<HTMLInputElement>('[data-show]').forEach((c) => c.addEventListener('change', () => view.show(c.dataset.show as Part, c.checked)));
 all('[data-tab]').forEach((b) => b.addEventListener('click', () => setTab(b.dataset.tab as Tab)));
@@ -502,6 +907,7 @@ $('section-swap').addEventListener('click', () => {
 $('fit').addEventListener('click', () => view.fit());
 
 view.onSelect = (id) => {
+  light(null);
   selected = id;
   const picked = house?.openings?.find((o) => o.id === id);
   if (picked) corner = nearestCorner(picked);
@@ -513,6 +919,10 @@ view.onPointer = (x, y) => ($('coords').textContent = `x ${mm(x)}  y ${mm(y)}`);
 // ---- commands
 const needHouse = () => {
   if (!house) throw new CommandError('Open a drawing first');
+};
+const needDrawing = () => {
+  needHouse();
+  if (!doc) throw new CommandError('The sample house cannot be saved');
 };
 const plain = (name: string, short: string[], about: string, run: () => string): Command => ({
   name, short, about,
@@ -561,10 +971,25 @@ function sectionCommand(words: string[]): string {
 }
 
 commandLine($('viewport'), [
-  plain('OPEN', ['o'], 'Open a drawing', () => {
-    file.click();
-    return 'Pick a drawing';
+  plain('OPEN', ['o'], 'Open a drawing or project', () => {
+    open();
+    return 'Pick a file';
   }),
+  plain('SAVE', [], 'Save the project', () => {
+    needDrawing();
+    save(false);
+    return 'Save';
+  }),
+  plain('SAVEAS', [], 'Save as another project', () => {
+    needDrawing();
+    save(true);
+    return 'Save As';
+  }),
+  ...([['DWG', 'Export the plan to DWG', exportDwg], ['PDF', 'Export the plan to PDF', exportPdf], ['WEB', 'Export the 3D model', export3d]] as const).map(([name, about, run]) => plain(name, [`export${name.toLowerCase()}`], about, () => {
+    needHouse();
+    run();
+    return about;
+  })),
   plain('SAMPLE', ['sa'], 'Show the sample house', () => {
     $('sample').click();
     return 'Sample house';
@@ -605,4 +1030,4 @@ commandLine($('viewport'), [
 ]);
 
 setTab('3d');
-show(null, 'Untitled house', '', 'Open a drawing to rebuild the house', 'Pick the architect\u2019s DXF file. The file stays on this computer.');
+show(null, 'Untitled house', '', 'Open a drawing to rebuild the house', 'Pick the architect\u2019s DXF file, or a project you saved. The file stays on this computer.');

@@ -10,14 +10,23 @@
     <header class="bar">
       <input id="name" class="name" aria-label="Project or house name" title="Project or house name: click to change it" spellcheck="false" />
       <span id="source" class="source"></span>
-      <button id="open" class="open">Open drawing</button>
-      <input id="file" type="file" accept=".dxf,.dwg" hidden />
+      <button id="file-button" class="open" popovertarget="file-menu">File</button>
+      <div id="file-menu" class="menu" popover aria-label="File">
+        <button id="open">Open <kbd>Ctrl+O</kbd></button>
+        <button id="save">Save <kbd>Ctrl+S</kbd></button>
+        <button id="save-as">Save As <kbd>Ctrl+Shift+S</kbd></button>
+        <button id="export-dwg">Export to DWG</button>
+        <button id="export-pdf">Export to PDF</button>
+        <button id="export-3d">Export to 3D Model</button>
+      </div>
+      <input id="file" type="file" accept=".dxf,.dwg,.wallroof" hidden />
     </header>
 
     <!-- the tools go in this strip once they are built -->
     <div id="tools" class="tools"></div>
 
     <main id="viewport" class="viewport">
+      <div id="notice" class="notice" role="status"></div>
       <button id="fit" class="fit">Zoom to house</button>
       <div id="empty" class="empty">
         <h1 id="empty-title"></h1>
@@ -55,7 +64,11 @@
       <section>
         <h2>From the drawing</h2>
         <dl id="found"></dl>
-        <ul id="notes" class="notes"></ul>
+        <details id="warnings" class="warnings" hidden>
+          <summary>Warning notes <span id="warning-count"></span></summary>
+          <ul id="notes" class="notes"></ul>
+          <div class="notes-end"><span id="notes-state"></span><button id="notes-save" type="button" class="primary" disabled>Save</button></div>
+        </details>
         <p class="note">For layout only. Nothing here is design checked.</p>
       </section>
     </aside>

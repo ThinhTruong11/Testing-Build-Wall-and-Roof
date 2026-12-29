@@ -20,11 +20,21 @@ Then open the address it prints. `npm run build` runs the type check and makes t
   layer `GENERIC-WALL`, or from other wall layers when there is none, and brick from the `ANSI32` hatch. Doors and
   windows are the gaps in the lines: from text on layer `GENERIC-OPENING` (`W1, 1.0H, 1.2W`) and the door or opening
   schedule, then door and window blocks. Blocks ending in `_E1` to `_E8` are elevations and give the head heights. The rules are in `docs/quy-tac-tuong.md` (in Vietnamese).
-- The panel on the right lists what was found and what to check. Click a wall for its type and layers. Click a
+- The panel on the right lists what was found. **Warning notes** holds what to check. Click a note to light up its parts
+  in the model and on the plan, and tick Yes or No; after No on a number, fill in the right one. **Save** below the
+  notes builds the model and the plan again. Answers are kept like the other changes. Click a wall for its type and layers. Click a
   door or window to change its type, height, sill or head, or its distance from the
   nearest corner; its width follows the wall lines. Changes are kept in this browser for the next time the same file is opened.
+- **File**, top right:
+  - **Open** (Ctrl+O): a DXF drawing or a saved project.
+  - **Save** (Ctrl+S) and **Save As** (Ctrl+Shift+S): one `.wallroof` file with the drawing and every change in it.
+    It never writes over the architect's drawing. In a project, changes are kept only when it is saved.
+  - **Export to DWG**: the floor plan as lines in AutoCAD 2018 format, on layers `GENERIC-WALL`, `GENERIC-OPENING` and
+    `GENERIC-ROOF`. It needs AutoCAD 2018 or later on this computer; without it a DXF is saved instead.
+  - **Export to PDF**: the floor plan on one A3 page, to scale.
+  - **Export to 3D Model**: one web page that shows the model in any browser, also with no internet.
 - **Show a sample house** shows a made-up house, to see what a rebuilt one will look like.
-- The project or house name, top left: taken from the file name, click it to change it. It is not saved yet.
+- The project or house name, top left: taken from the file name, click it to change it. It is saved in the project.
 - **3D model** and **Floor plan** views, bottom left. Wheel zooms, wheel drag moves, right drag turns the 3D view.
 - The **view cube**: click a face, edge or corner to look from there, drag it to turn the house, or click the
   small house for the starting view. The ring shows north.
@@ -55,6 +65,10 @@ Sizes are for layout only. Nothing is design checked.
 | `src/elevations.ts` | Checks the openings against the elevations |
 | `src/levels.ts` | Wall height from the floor and ceiling levels |
 | `src/roof.ts` | Finds the roof faces, their pitch and height |
+| `src/project.ts`, `src/files.ts` | The saved project, and opening and saving files |
+| `src/export.ts`, `src/pdf.ts` | The floor plan as lines on layers, as DXF text and as a PDF |
+| `src/viewer.html` | The web page that an exported 3D model opens in |
+| `server/dwg.js` | Has AutoCAD on this computer turn the lines into a DWG |
 | `src/saved.ts` | Keeps the changed pitches, doors and windows for the next time |
 | `src/parapet.ts` | Closes the space between the outside walls and the roof |
 | `src/house.ts` | What a house is made of, and the made-up sample |

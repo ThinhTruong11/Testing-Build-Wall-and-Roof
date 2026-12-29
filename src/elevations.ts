@@ -1,6 +1,6 @@
 // Checks the openings against the elevations: their place along the wall and the height of their heads.
 import type { Drawing, Segment, Text } from './dxf.ts';
-import type { P2 } from './house.ts';
+import type { P2, Note } from './house.ts';
 import { label } from './levels.ts';
 import { openingName } from './schedule.ts';
 
@@ -81,7 +81,7 @@ function floorLine(segments: Segment[], texts: Text[], unit: number): number | n
 const fitsIn = (b: Box, o: Outer, more = 0) => b.width - o.width <= OFF + more && o.width - b.width <= FRAME_ROOM + more;
 
 /** What the elevations show of each opening, by its place in the list. */
-export function lookAtElevations(d: Drawing, outer: Outer[], unit: number, notes: string[], placed: Placed[] = []): Map<number, Seen> {
+export function lookAtElevations(d: Drawing, outer: Outer[], unit: number, notes: Note[], placed: Placed[] = []): Map<number, Seen> {
   const seen = new Map<number, Seen>();
   const notPlaced: string[] = [];
   const noFloor: string[] = [];
@@ -129,7 +129,7 @@ export function lookAtElevations(d: Drawing, outer: Outer[], unit: number, notes
       if (!seen.has(i)) seen.set(i, { elevation: e.name, head: floor === null ? null : Math.round(box.top - floor), height: Math.round(box.top - box.bottom), off: Math.round(off) });
     }
   }
-  if (notPlaced.length) notes.push(`Could not tell which side of the house these elevations show, so they are not used: ${notPlaced.join(', ')}.`);
-  if (noFloor.length) notes.push(`No floor level found, so no opening heights are read from: ${noFloor.join(', ')}.`);
+  if (notPlaced.length) notes.push({ text: `Could not tell which side of the house these elevations show, so they are not used: ${notPlaced.join(', ')}.` });
+  if (noFloor.length) notes.push({ text: `No floor level found, so no opening heights are read from: ${noFloor.join(', ')}.` });
   return seen;
 }

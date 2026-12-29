@@ -8,7 +8,7 @@
 // 4. Each wall is split into its layers, from the brick hatch or else from its thickness.
 // 5. The gaps are told apart (openings.ts), and the wall under and over each door and window is built.
 import type { Drawing, Hatch, Segment } from './dxf.ts';
-import { wallAround, type House, type Leaf, type Material, type Opening, type P2, type Side, type Station, type Wall } from './house.ts';
+import { wallAround, type House, type Leaf, type Material, type Opening, type P2, type Side, type Station, type Wall, type Given, type Note } from './house.ts';
 import type { Placed } from './elevations.ts';
 import { isWallLayer, layerName, type LayerChoice } from './layers.ts';
 import { wallHeight } from './levels.ts';
@@ -622,30 +622,30 @@ function layerParts(w: Found, s: Skin, cuts: Strip[], top: number): Leaf[] {
 const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString('en-AU')} ${n === 1 ? one : many}`;
 
 /** The drawing's unit in mm. Files are often marked wrongly, so the size of the plan has the last word. */
-function unitOf(d: Drawing, across: number, notes: string[]): number {
+function unitOf(d: Drawing, across: number, notes: Note[], given?: number): number {
   const sensible = (u: number) => across * u >= 3000 && across * u <= 150000;
-  const given = d.unit ?? 1;
-  if (sensible(given)) return given;
+  const marked = d.unit ?? 1;
+  if (sensible(marked)) return marked;
   const other = [1, 1000, 25.4, 10].find(sensible);
-  if (!other) return given;
-  notes.push(`Drawing units read as ${{ 1: 'millimetres', 1000: 'metres', 25.4: 'inches', 10: 'centimetres' }[other]}, going by the size of the plan. Please check.`);
-  return other;
+  if (!other) return marked;
+  notes.push({ text: `The drawing is read in ${{ 1: 'millimetres', 1000: 'metres', 25.4: 'inches', 10: 'centimetres' }[other]}, going by the size of the plan, as the unit in the file does not fit.`, ask: { key: 'unit', value: other } });
+  return given ?? other;
 }
 
 /** Builds the house from the lines on the wall layers; null when no wall is found. */
-export function readWalls(d: Drawing, choice: LayerChoice): House | null {
-  const notes: string[] = [];
+export function readWalls(d: Drawing, choice: LayerChoice, given: Given = {}): House | null {
+  const notes: Note[] = [];
   const raw = d.segments.filter((s) => choice.layers.includes(s.layer));
   if (!raw.length) return null;
   let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
   for (const s of raw) for (const [x, y] of [s.a, s.b]) [x0, y0, x1, y1] = [Math.min(x0, x), Math.min(y0, y), Math.max(x1, x), Math.max(y1, y)];
-  const unit = unitOf(d, Math.max(x1 - x0, y1 - y0), notes);
+  const unit = unitOf(d, Math.max(x1 - x0, y1 - y0), notes, given.unit);
   const local = ([x, y]: P2): P2 => [(x - x0) * unit, (y - y0) * unit];
   const size: P2 = [(x1 - x0) * unit, (y1 - y0) * unit];
 
-  notes.unshift(`Walls read from layer ${choice.layers.join(', ')} (${plural(raw.length, 'line')}).${choice.unsure ? ' Please check.' : ''}`);
+  notes.unshift({ text: `Walls read from layer ${choice.layers.join(', ')} (${plural(raw.length, 'line')}).${choice.unsure ? ' Please check.' : ''}` });
   const curves = choice.layers.reduce((sum, l) => sum + (d.skipped.get(l) ?? 0), 0);
-  if (curves) notes.push(`${plural(curves, 'curve or other shape', 'curves or other shapes')} on the wall layer not read. Curved walls are left out.`);
+  if (curves) notes.push({ text: `${plural(curves, 'curve or other shape', 'curves or other shapes')} on the wall layer not read. Curved walls are left out.` });
 
   const dirs = directions(raw.map((s) => ({ layer: s.layer, a: local(s.a), b: local(s.b) })));
   const found = runThrough(choose(clearCorners(dirs.flatMap((dir) => (dir.lines.length > 1 ? pieces(dir) : [])))).map((p): Found => ({
@@ -667,8 +667,11 @@ export function readWalls(d: Drawing, choice: LayerChoice): House | null {
   });
 
   const read = [d.texts, ...d.elevations.map((e) => e.texts)].map((texts) => wallHeight(texts, unit)).find((v) => v !== null) ?? null;
-  const height = read ?? DEFAULT_HEIGHT;
-  notes.push(read ? `Wall height ${read.toLocaleString('en-AU')} mm, from the floor and ceiling levels.` : `Wall height ${DEFAULT_HEIGHT.toLocaleString('en-AU')} mm is assumed. No floor and ceiling levels found.`);
+  const height = read ?? given.wallHeight ?? DEFAULT_HEIGHT;
+  notes.push(read ? { text: `Wall height ${read.toLocaleString('en-AU')} mm, from the floor and ceiling levels.` } : {
+    text: `Wall height ${DEFAULT_HEIGHT.toLocaleString('en-AU')} mm is assumed, as no floor and ceiling levels are on the drawing.`,
+    ask: { key: 'wallHeight', name: 'Wall height', value: DEFAULT_HEIGHT, min: 1500, max: 9000 },
+  });
 
   const built = found.map((w) => {
     const side = outdoorSide(w, isOutside, cell);
@@ -694,7 +697,10 @@ export function readWalls(d: Drawing, choice: LayerChoice): House | null {
   }
   const facing = (i: number): P2 | null => (built[i].side ? [built[i].w.dir.n[0] * built[i].side, built[i].w.dir.n[1] * built[i].side] : null);
   const views: Placed[] = [];
-  const decided = findOpenings(d, order.map((w) => strip(w)), places, facing, local, unit, height, notes, views);
+  // all told so far is about the walls
+  const aboutWalls = [...notes];
+  const aboutOpenings = new Map<Note, Place[]>();
+  const decided = findOpenings(d, order.map((w) => strip(w)), places, facing, local, unit, height, notes, given, aboutOpenings, views);
   const at = ({ place: p }: { place: Place }) => spot(order[p.wall].dir, (p.t0 + p.t1) / 2, (p.lo + p.hi) / 2);
   decided.sort((a, b) => Math.round((at(a)[1] - at(b)[1]) / 100) || at(a)[0] - at(b)[0]);
   /** What is next to an opening on one side of it. The wall ends are added once the walls are built. */
@@ -783,20 +789,28 @@ export function readWalls(d: Drawing, choice: LayerChoice): House | null {
     });
   }));
 
-  const checks = walls.filter((w) => w.check).map((w) => w.id);
-  if (checks.length) notes.push(`Short pieces standing alone, please check: ${checks.join(', ')}.`);
+  for (const n of aboutWalls) n.on = walls.map((w) => w.id);
+  for (const [n, on] of aboutOpenings) n.on = openings.filter((_, i) => on.includes(decided[i].place)).map((o) => o.id);
+  const checks = walls.filter((w) => w.check && w.leaves.length);
+  for (const w of checks) {
+    const { stations: [a, b] } = w.leaves[0];
+    const place = [0, 1].map((k) => Math.round((a.p[k] + b.q[k]) / 2)).join();
+    notes.push({ text: `${w.id} is a short piece standing alone. Is it a wall? No leaves it out.`, ask: { key: 'pieces', place }, on: [w.id] });
+    // it keeps its number, so the other walls keep theirs
+    if (given.pieces?.[place] === false) w.leaves = [];
+  }
   const alone = dirs.flatMap((dir) => dir.lines.filter((l) => l.t1 - l.t0 > STICKS_OUT && !found.some((w) => w.dir === dir && l.c >= w.lo - TOL && l.c <= w.hi + TOL && l.t0 < w.t1 && l.t1 > w.t0))).length;
-  if (alone) notes.push(`${plural(alone, 'long line has', 'long lines have')} no second line beside ${alone === 1 ? 'it' : 'them'}, so no wall is built there.`);
+  if (alone) notes.push({ text: `${plural(alone, 'long line has', 'long lines have')} no second line beside ${alone === 1 ? 'it' : 'them'}, so no wall is built there.` });
 
   // points along both faces of every wall and opening, for the roof to clear
   const under = [...walls.flatMap((w) => w.leaves), ...openings.flatMap((o) => o.solid)].flatMap(({ stations: [a, b] }) => [[a.p, b.p], [a.q, b.q]].flatMap(([m, n]) => {
     const steps = Math.max(1, Math.ceil(Math.hypot(n[0] - m[0], n[1] - m[1]) / 500));
     return Array.from({ length: steps + 1 }, (_, i): P2 => [m[0] + ((n[0] - m[0]) * i) / steps, m[1] + ((n[1] - m[1]) * i) / steps]);
   }));
-  const roof = readRoof(d, local, unit, under, height, views, notes);
+  const roof = readRoof(d, local, unit, under, height, views, notes, given);
 
   return {
     length: size[0], width: size[1], walls, openings, roof, slab: false,
-    wallHeight: height, heightAssumed: read === null, top: roof ? roofTop(roof) : height, notes,
+    wallHeight: height, heightAssumed: read === null && given.wallHeight === undefined, top: roof ? roofTop(roof) : height, notes,
   };
 }

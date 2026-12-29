@@ -1,6 +1,6 @@
 // Keeps the roof pitches, doors and windows changed by hand, so they are there when the same drawing is opened
 // again. They stay in this browser on this computer, under the name of the file. Nothing is sent anywhere.
-import type { House, Opening, OpeningKind, P2, RoofFace } from './house.ts';
+import type { Given, House, Opening, OpeningKind, P2, RoofFace } from './house.ts';
 import { moveOpening } from './move.ts';
 
 /** A changed face: its corners, its pitch on the drawing, and the new pitch. */
@@ -10,11 +10,11 @@ type Sizes = Pick<Opening, 'kind' | 'sill' | 'head'>;
 /** A changed opening: its two sides and its sizes on the drawing, the new sizes, and how far it was moved. */
 export interface SavedOpening extends Sizes { place: P2[]; was: Sizes; assumed: boolean; shift: number }
 
-type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+export type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
 /** corners (mm) closer than this are the same */
 const SAME = 20;
-const key = (what: 'pitch' | 'opening', file: string) => `wall-and-roof:${what}:${file}`;
+const key = (what: 'pitch' | 'opening' | 'check', file: string) => `wall-and-roof:${what}:${file}`;
 
 const isPoints = (list: P2[], least: number) => Array.isArray(list) && list.length >= least && list.every((p) => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite));
 const isPitch = (s: SavedPitch) => isPoints(s?.plan, 3) && Number.isFinite(s.was) && Number.isFinite(s.pitch) && s.pitch >= 0 && s.pitch <= 75;
@@ -52,18 +52,40 @@ const sameShape = (a: P2[], b: P2[]) => {
   return a.every((p) => has(b, p)) && b.every((p) => has(a, p));
 };
 
+/** The answers to the notes: numbers and pieces filled in, and yes or no by the words of the note. */
+export interface Checks { given: Given; answers: Record<string, boolean> }
+
+const LIMITS: [Exclude<keyof Given, 'pieces' | 'doors'>, number, number][] = [['unit', 0.001, 100_000], ['wallHeight', 1500, 9000], ['pitch', 0, 75], ['roofAbove', 0, 3000]];
+const yesOrNo = (v: unknown): Record<string, boolean> => Object.fromEntries(Object.entries(v && typeof v === 'object' ? v : {}).filter(([, x]) => typeof x === 'boolean'));
+
+/** Takes only what makes sense from a file or the browser. */
+export function goodChecks(v: Partial<Checks> | null | undefined): Checks {
+  const given: Given = { pieces: yesOrNo(v?.given?.pieces), doors: yesOrNo(v?.given?.doors) };
+  for (const [name, min, max] of LIMITS) {
+    const n = v?.given?.[name];
+    if (typeof n === 'number' && n >= min && n <= max) given[name] = n;
+  }
+  return { given, answers: yesOrNo(v?.answers) };
+}
+
+export const loadChecks = (store: Store, file: string) => goodChecks(load<Checks>(store, key('check', file), () => true)[0]);
+export function saveChecks(store: Store, file: string, c: Checks): boolean {
+  const some = Object.keys(c.answers).length || Object.values(c.given).some((v) => typeof v === 'number' || Object.keys(v ?? {}).length);
+  return save(store, key('check', file), some ? [c] : []);
+}
+
 /**
  * Finds the face each saved pitch belongs to. A face that has moved, or has another pitch on the drawing now,
- * is left as drawn. Those with no face are given back, as another drawing can have the same file name.
+ * is left as drawn, but not when again is set: then only the numbers filled in by the user are new. Those with no face are given back, as another drawing can have the same file name.
  */
-export function matchPitches(faces: RoofFace[], list: SavedPitch[]) {
+export function matchPitches(faces: RoofFace[], list: SavedPitch[], again = false) {
   const use: { face: RoofFace; pitch: number }[] = [];
   const noFace: SavedPitch[] = [];
   let redrawn = 0;
   for (const s of list) {
     const face = faces.find((f) => sameShape(f.plan, s.plan));
     if (!face) noFace.push(s);
-    else if (Math.abs(face.pitch - s.was) > 0.05) redrawn++;
+    else if (!again && Math.abs(face.pitch - s.was) > 0.05) redrawn++;
     else use.push({ face, pitch: s.pitch });
   }
   return { use, noFace, redrawn };
@@ -79,16 +101,28 @@ export const openingToSave = (o: Opening, { kind, sill, head }: Sizes): SavedOpe
 });
 
 /** Finds the opening each saved change belongs to, in the same way as for the roof. */
-export function matchOpenings(h: House, list: SavedOpening[]) {
+export function matchOpenings(h: House, list: SavedOpening[], again = false) {
   const use: { opening: Opening; to: SavedOpening }[] = [];
   const noPlace: SavedOpening[] = [];
   let redrawn = 0;
   const same = (a: number, b: number) => Math.abs(a - b) < 1;
-  for (const s of list) {
+  const alike = (a: Sizes, b: Sizes) => a.kind === b.kind && same(a.sill, b.sill) && same(a.head, b.head);
+  for (let s of list) {
     const opening = (h.openings ?? []).find((o) => sameShape(placeOf(o), s.place));
     if (!opening) noPlace.push(s);
-    else if (opening.kind !== s.was.kind || !same(opening.sill, s.was.sill) || !same(opening.head, s.was.head) || s.head > h.wallHeight + 1) redrawn++;
-    else use.push({ opening, to: s });
+    else {
+      if (again) {
+        // one that was only moved takes the new sizes, and a gap goes to the top of the wall
+        if (alike(s, s.was)) s = { ...s, kind: opening.kind, sill: opening.sill, head: opening.head, assumed: opening.assumed };
+        else {
+          // changed in size only, it is still what the answers now make it
+          if (s.kind === s.was.kind) s = { ...s, kind: opening.kind };
+          if (s.kind === 'gap') s = { ...s, sill: 0, head: h.wallHeight };
+        }
+      }
+      if ((!again && !alike(opening, s.was)) || s.head > h.wallHeight + 1) redrawn++;
+      else use.push({ opening, to: s });
+    }
   }
   return { use, noPlace, redrawn };
 }

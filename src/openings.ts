@@ -1,7 +1,7 @@
 // Tells doors, windows and doorways apart and finds their sizes: section 7 of docs/quy-tac-tuong.md.
 import type { Drawing, Insert, Text } from './dxf.ts';
 import { FRAME_ROOM, lookAtElevations, type Placed } from './elevations.ts';
-import type { OpeningKind, P2 } from './house.ts';
+import type { OpeningKind, P2, Given, Note } from './house.ts';
 import { layerName } from './layers.ts';
 import { openingName, readSchedules, size } from './schedule.ts';
 
@@ -149,7 +149,12 @@ const clash = (a: Strip, b: Strip) => {
   });
 };
 
-export function findOpenings(d: Drawing, walls: Strip[], places: Place[], facing: (wall: number) => P2 | null, local: (p: P2) => P2, unit: number, wallHeight: number, notes: string[], placed: Placed[] = []): Decided[] {
+export function findOpenings(d: Drawing, walls: Strip[], places: Place[], facing: (wall: number) => P2 | null, local: (p: P2) => P2, unit: number, wallHeight: number, notes: Note[], given: Given, about: Map<Note, Place[]>, placed: Placed[] = []): Decided[] {
+  /** a note about some of the openings */
+  const tell = (on: Place[], note: Note) => {
+    notes.push(note);
+    about.set(note, on);
+  };
   const { rows, used } = readSchedules(d.texts);
   const onLayer = (t: Text) => layerName(t.layer) === TEXT_LAYER;
   const tags = readTags(d.texts.filter((t) => !used.has(t) && onLayer(t)), local);
@@ -195,13 +200,17 @@ export function findOpenings(d: Drawing, walls: Strip[], places: Place[], facing
   interface Draft { place: Place; step: number; kind: OpeningKind; name: string | null; width: number | null; height: number | null; sill: number | null; from: string }
   let drafts: Draft[] = [];
   const differ: string[] = [];
+  const differAt: Place[] = [];
   for (const place of places) {
     const [tag, block] = [tagAt.get(place), blockAt.get(place)];
     const named = tag ?? nameAt.get(place);
     const row = rows.get(named?.name ?? '');
     const own = block ? nameSize(block.name, width(place)) : null;
     const height = named?.height ?? row?.height ?? own?.height ?? null;
-    if (named && row && [[named.height, row.height], [named.width, row.width]].some(([a, b]) => a && b && Math.abs(a - b) > 1)) differ.push(named.title);
+    if (named && row && [[named.height, row.height], [named.width, row.width]].some(([a, b]) => a && b && Math.abs(a - b) > 1)) {
+      differ.push(named.title);
+      differAt.push(place);
+    }
     const base = { place, name: named?.name ?? null, width: named?.width ?? row?.width ?? null, height, sill: row?.sill ?? null };
     const from = named?.height ? 'Text' : row?.height ? 'Schedule' : own?.height ? 'Block name' : 'Assumed';
     if (tag) drafts.push({ ...base, from, step: 1, kind: tag.kind ?? block?.kind ?? (height && height < 1900 ? 'window' : 'door') });
@@ -221,6 +230,15 @@ export function findOpenings(d: Drawing, walls: Strip[], places: Place[], facing
   for (const x of drafts) if (x.kind === 'door' && x.height && x.height >= 1900 && width(x.place) <= MAX_BLOCK) count.set(x.height, (count.get(x.height) ?? 0) + 1);
   const usual = [...count].sort((a, b) => b[1] - a[1])[0]?.[0] ?? WINDOW_HEAD;
 
+  // a gap with nothing written by it is only taken for a doorway: the user says if it is a door like the others, or none
+  for (const x of drafts) if (x.kind === 'doorway') {
+    const { u, n, t0, t1, lo, hi } = x.place;
+    const place = [0, 1].map((k) => Math.round((u[k] * (t0 + t1) + n[k] * (lo + hi)) / 2)).join();
+    tell([x.place], { text: `A gap ${mm(width(x.place))} mm wide has no text or door block. Is it a door? Yes makes it a door like the others. No takes it out and leaves an open gap.`, ask: { key: 'doors', place } });
+    const is = given.doors?.[place];
+    if (is !== undefined) x.kind = is ? 'door' : 'gap';
+  }
+
   const title = (x: { name: string | null; kind: OpeningKind }) => x.name ?? `a ${x.kind} with no name`;
   const out = drafts.map((x): Decided => {
     const { place, kind, name, from, height, sill } = x;
@@ -232,14 +250,16 @@ export function findOpenings(d: Drawing, walls: Strip[], places: Place[], facing
   });
 
   // a gap is wider than the door or window by its frame, so only other differences are told
-  const wide = drafts.filter((x) => x.width && (x.width - width(x.place) > DIFFERENT || width(x.place) - x.width > FRAME_ROOM)).map((x) => `${title(x)} (${mm(x.width!)}, plan ${mm(width(x.place))})`);
-  if (wide.length) notes.push(`Width in the text or table is not the width on the plan. Built as on the plan: ${wide.join(', ')}.`);
-  if (differ.length) notes.push(`Text and table give different sizes, the text is used: ${differ.join(', ')}.`);
+  const wideOnes = drafts.filter((x) => x.width && (x.width - width(x.place) > DIFFERENT || width(x.place) - x.width > FRAME_ROOM));
+  const wide = wideOnes.map((x) => `${title(x)} (${mm(x.width!)}, plan ${mm(width(x.place))})`);
+  if (wide.length) tell(wideOnes.map((x) => x.place), { text: `Width in the text or table is not the width on the plan. Built as on the plan: ${wide.join(', ')}.` });
+  if (differ.length) tell(differAt, { text: `Text and table give different sizes, the text is used: ${differ.join(', ')}.` });
   const lost = tags.filter((t) => ![...tagAt.values()].includes(t)).map((t) => t.title);
-  if (lost.length) notes.push(`No opening beside these texts, please check: ${lost.join(', ')}.`);
+  if (lost.length) notes.push({ text: `No opening beside these texts, please check: ${lost.join(', ')}.` });
 
-  const bare = [...tagAt.values()].filter((t) => !t.name && doorWidth(t.title)).length;
-  if (bare) notes.push(`${bare} ${bare === 1 ? 'text' : 'texts'} with only a number, such as 820: read as the width of a door with no name.`);
+  const bareAt = [...tagAt].filter(([, t]) => !t.name && doorWidth(t.title)).map(([place]) => place);
+  const bare = bareAt.length;
+  if (bare) tell(bareAt, { text: `${bare} ${bare === 1 ? 'text' : 'texts'} with only a number, such as 820: read as the width of a door with no name.` });
 
   if (d.elevations.length) {
     const outer = out.flatMap((o, i) => {
@@ -253,25 +273,24 @@ export function findOpenings(d: Drawing, walls: Strip[], places: Place[], facing
       const o = out[outer[k].i];
       const { height } = drafts[outer[k].i];
       const where = `${title(o)} on elevation ${seen.elevation}`;
-      if (seen.off > DIFFERENT) notes.push(`${where} is ${mm(seen.off)} mm away from its place on the plan. Please check.`);
-      if (height && Math.abs(height - seen.height) > DIFFERENT) notes.push(`${where} is ${mm(seen.height)} mm high, but ${mm(height)} mm in its text, table or block. Please check.`);
+      if (seen.off > DIFFERENT) tell([o.place], { text: `${where} is ${mm(seen.off)} mm away from its place on the plan. Please check.` });
+      if (height && Math.abs(height - seen.height) > DIFFERENT) tell([o.place], { text: `${where} is ${mm(seen.height)} mm high, but ${mm(height)} mm in its text, table or block. Please check.` });
       if (seen.head === null || seen.head < 300 || seen.head > wallHeight + DIFFERENT) continue;
-      if (o.kind !== 'window' && height && Math.abs(height - seen.head) > DIFFERENT) notes.push(`${where} has its head at ${mm(seen.head)} mm, not ${mm(height)} mm. The elevation is used.`);
+      if (o.kind !== 'window' && height && Math.abs(height - seen.head) > DIFFERENT) tell([o.place], { text: `${where} has its head at ${mm(seen.head)} mm, not ${mm(height)} mm. The elevation is used.` });
       const tall = height ?? seen.height;
       o.head = seen.head;
       o.sill = o.kind === 'window' ? Math.max(0, o.head - tall) : 0;
       o.assumed = false;
       if (!height) o.from = 'Elevation';
     }
-    const missed = outer.filter((x) => x.name && out[x.i].assumed).map((x) => x.name);
-    if (missed.length) notes.push(`Head height not found on an elevation, assumed: ${missed.join(', ')}.`);
+    const missedOnes = outer.filter((x) => x.name && out[x.i].assumed);
+    const missed = missedOnes.map((x) => x.name);
+    if (missed.length) tell(missedOnes.map((x) => out[x.i].place), { text: `Head height not found on an elevation, assumed: ${missed.join(', ')}.` });
   }
   for (const o of out) if (o.head > wallHeight) {
-    notes.push(`${title(o)} would be higher than the wall. It stops at the top of the wall.`);
+    tell([o.place], { text: `${title(o)} would be higher than the wall. It stops at the top of the wall.` });
     o.head = wallHeight;
     o.sill = Math.min(o.sill, wallHeight);
   }
-  const doorways = out.filter((o) => o.kind === 'doorway').length;
-  if (doorways) notes.push(`${doorways} ${doorways === 1 ? 'gap' : 'gaps'} up to ${mm(MAX_DOORWAY)} mm wide with no text or door block: read as ${doorways === 1 ? 'a doorway' : 'doorways'}, head ${mm(DOOR_HEAD)} mm assumed. A window with no text is read this way too.`);
   return out;
 }
