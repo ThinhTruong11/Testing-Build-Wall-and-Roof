@@ -20,7 +20,9 @@ Then open the address it prints. `npm run build` runs the type check and makes t
   layer `GENERIC-WALL`, or from other wall layers when there is none, and brick from the `ANSI32` hatch. Doors and
   windows are the gaps in the lines: from text on layer `GENERIC-OPENING` (`W1, 1.0H, 1.2W`) and the door or opening
   schedule, then door and window blocks. Blocks ending in `_E1` to `_E8` are elevations and give the head heights. The rules are in `docs/quy-tac-tuong.md` (in Vietnamese).
-- The panel on the right lists what was found and what to check. Click a wall for its type and layers.
+- The panel on the right lists what was found and what to check. Click a wall for its type and layers. Click a
+  door or window to change its type, height, sill or head, or its distance from the
+  nearest corner; its width follows the wall lines. Changes are lost when the drawing is opened again.
 - **Show a sample house** shows a made-up house, to see what a rebuilt one will look like.
 - The project or house name, top left: taken from the file name, click it to change it. It is not saved yet.
 - **3D model** and **Floor plan** views, bottom left. Wheel zooms, wheel drag moves, right drag turns the 3D view.

@@ -21,6 +21,20 @@ export interface Leaf {
 /** gap: open from the floor to the top of the wall */
 export type OpeningKind = 'window' | 'door' | 'doorway' | 'gap';
 
+/** What is beside an opening, along its wall. Distances are from its place on the drawing. */
+export interface Side {
+  /** to the nearest corner in the room; null when the wall ends without one */
+  corner: number | null;
+  /** how far the opening could go this way with no other openings there */
+  room: number;
+  /** where it is measured from: the side of the opening, on the face of the wall */
+  face: P2;
+  /** other openings on this side, by their place in the house's list */
+  others: { opening: number; distance: number }[];
+  /** the ends of the wall layers that stop at the opening */
+  ends: { wall: number; leaf: number; station: number }[];
+}
+
 export interface Opening {
   id: string;
   kind: OpeningKind;
@@ -33,8 +47,31 @@ export interface Opening {
   assumed: boolean;
   /** what the sizes were read from */
   from: string;
+  /** the layers of the wall as they would be with no opening, floor to top */
+  solid: Leaf[];
   /** the wall under and over it */
   leaves: Leaf[];
+  /** the wall it is in, or starts from */
+  wall: string;
+  /** cut out of one wall, not between two */
+  within: boolean;
+  /** the way along the wall, and what is behind and ahead */
+  u: P2;
+  sides: [Side, Side];
+  /** how far it has been moved from its place on the drawing */
+  shift: number;
+  /** new wall beside it after a move */
+  filler: Leaf[];
+}
+
+/** The part of a wall's layers between two heights. */
+export const between = (solid: Leaf[], base: number, top: number): Leaf[] =>
+  solid.map((l) => ({ ...l, base, stations: l.stations.map((s) => ({ ...s, top: Math.min(top, s.top) })) }));
+
+/** The wall left under and over an opening. */
+export function wallAround(solid: Leaf[], sill: number, head: number): Leaf[] {
+  const top = Math.max(0, ...solid.flatMap((l) => l.stations.map((s) => s.top)));
+  return [...(sill > 1 ? between(solid, 0, sill) : []), ...(top - head > 1 ? between(solid, head, top) : [])];
 }
 
 export interface Wall {

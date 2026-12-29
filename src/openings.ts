@@ -13,9 +13,9 @@ const MAX_DOORWAY = 1200;
 const MAX_BLOCK = 3000;
 const MAX_WIDE_DOOR = 6500;
 const MIN_OVERLAP = 300;
-const DOOR_HEAD = 2100;
-const WINDOW_SILL = 900;
-const WINDOW_HEAD = 2100;
+export const DOOR_HEAD = 2100;
+export const WINDOW_SILL = 900;
+export const WINDOW_HEAD = 2100;
 
 /** more than this between two sizes for one thing is reported */
 const DIFFERENT = 50;

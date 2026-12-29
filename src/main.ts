@@ -3,8 +3,10 @@ import { Vector3 } from 'three';
 import './style.css';
 import { commandLine, CommandError, type Command } from './command';
 import { DrawingError, readDxf, type Drawing } from './dxf';
-import { sampleHouse, type House } from './house';
+import { sampleHouse, type House, type Opening, type OpeningKind } from './house';
 import { lineLayers, wallLayers, type LayerChoice } from './layers';
+import { moveOpening, reach, toCorner } from './move';
+import { DOOR_HEAD, WINDOW_HEAD, WINDOW_SILL } from './openings';
 import type { Section, SectionPlane } from './section';
 import { HouseView, type Part, type Tab } from './view';
 import { readWalls } from './walls';
@@ -29,12 +31,127 @@ function rows(list: [string, string][]): HTMLElement[] {
   });
 }
 
-function renderSelected() {
+// ---- changing a door or window by hand
+const KINDS: OpeningKind[] = ['window', 'door', 'doorway', 'gap'];
+const LEAST_HEIGHT = 100;
+type Drawn = Pick<Opening, 'kind' | 'sill' | 'head' | 'assumed' | 'from' | 'shift'>;
+/** changed openings, as they were read from the drawing */
+const drawn = new Map<Opening, Drawn>();
+
+/** Puts new values on an opening and builds the wall round it again. */
+function setOpening(o: Opening, to: Partial<Drawn>, message = '') {
+  if (!drawn.has(o)) drawn.set(o, { kind: o.kind, sill: o.sill, head: o.head, assumed: o.assumed, from: o.from, shift: o.shift });
+  const { shift = o.shift, ...rest } = to;
+  Object.assign(o, { from: 'Changed by you', ...rest });
+  // this also builds the wall under and over it again
+  moveOpening(house!, o, shift);
+  view.rebuild(house);
+  renderFound();
+  renderSelected(message);
+}
+
+/** The corner that distances are given from: 0 behind the opening, 1 ahead. It is picked when the opening is. */
+let corner: 0 | 1 = 0;
+function nearestCorner(o: Opening): 0 | 1 {
+  const [a, b] = [0, 1].map((k) => toCorner(o, k) ?? Infinity);
+  return a <= b ? 0 : 1;
+}
+
+function setPlace(o: Opening, k: 0 | 1, value: number) {
+  if (Number.isNaN(value)) return renderSelected('Type a size in mm.');
+  const from = o.sides[k].corner!;
+  const wanted = k ? from - value : value - from;
+  const [min, max] = reach(house!, o);
+  const ends = [min, max].map((v) => Math.round(k ? from - v : from + v)).sort((a, b) => a - b);
+  const message = wanted < min - 0.5 || wanted > max + 0.5 ? `Between ${mm(ends[0])} and ${mm(ends[1])} fits here: the wall ends or another opening is in the way.` : '';
+  setOpening(o, { shift: wanted, assumed: o.assumed }, message);
+}
+
+function setKind(o: Opening, kind: OpeningKind) {
+  const top = house!.wallHeight;
+  const [sill, head] = { window: [WINDOW_SILL, WINDOW_HEAD], door: [0, DOOR_HEAD], doorway: [0, DOOR_HEAD], gap: [0, top] }[kind];
+  // between a door and a doorway, or back again, the size stays
+  const same = [o.kind, kind].every((k) => k === 'door' || k === 'doorway');
+  setOpening(o, same ? { kind } : { kind, sill, head: Math.min(top, head), assumed: kind !== 'gap' });
+}
+
+/** A new height keeps the head; a new sill or head moves the window and keeps its height. */
+function setSize(o: Opening, field: 'height' | 'sill' | 'head', value: number) {
+  const top = house!.wallHeight;
+  const now = o.head - o.sill;
+  if (Number.isNaN(value)) return renderSelected('Type a size in mm.');
+  let [sill, head] = [o.sill, o.head];
+  if (o.kind !== 'window') head = Math.min(top, Math.max(LEAST_HEIGHT, value));
+  else if (field === 'height') {
+    const height = Math.min(top, Math.max(LEAST_HEIGHT, value));
+    sill = Math.max(0, o.head - height);
+    head = sill + height;
+  } else {
+    sill = Math.min(top - now, Math.max(0, field === 'sill' ? value : value - now));
+    head = sill + now;
+  }
+  const got = { height: head - sill, sill, head }[field];
+  const message = got === value ? '' : `${mm(value)} does not fit. The wall is ${mm(top)} high, so ${mm(got)} is used.`;
+  // changing only the height of a window leaves its head as much a guess as before
+  setOpening(o, { sill, head, assumed: o.assumed && o.kind === 'window' && field === 'height' && head === o.head }, message);
+}
+
+function openingForm(o: Opening): HTMLElement[] {
+  const guess = o.assumed ? ' (assumed)' : '';
+  const field = (name: string, control: HTMLElement, unit = '') => {
+    const [dt, dd] = [document.createElement('dt'), document.createElement('dd')];
+    const label = document.createElement('label');
+    label.htmlFor = control.id;
+    label.textContent = name;
+    dt.append(label);
+    dd.append(control, unit);
+    return [dt, dd];
+  };
+  const kind = document.createElement('select');
+  kind.id = 'opening-kind';
+  kind.append(...KINDS.map((k) => new Option(k === 'gap' ? 'Open gap' : capital(k), k, false, k === o.kind)));
+  kind.addEventListener('change', () => setKind(o, kind.value as OpeningKind));
+  const number = (name: string, key: 'height' | 'sill' | 'head', value: number) => {
+    const box = document.createElement('input');
+    Object.assign(box, { id: `opening-${key}`, type: 'number', min: '0', max: String(house!.wallHeight), step: '10', value: String(Math.round(value)) });
+    // after the Tab key has moved on to the next box, as this makes the boxes again
+    box.addEventListener('change', () => setTimeout(() => setSize(o, key, box.valueAsNumber)));
+    return field(name, box, 'mm');
+  };
+  const place = (k: 0 | 1, name: string) => {
+    const far = toCorner(o, k);
+    if (far === null) return [];
+    const box = document.createElement('input');
+    Object.assign(box, { id: `opening-corner-${k}`, type: 'number', min: '0', step: '10', value: String(Math.round(far)) });
+    box.addEventListener('change', () => setTimeout(() => setPlace(o, k, box.valueAsNumber)));
+    return field(name, box, 'mm');
+  };
+  return [
+    ...field('Type', kind),
+    ...rows([['Width, from wall lines', mm(o.width)]]),
+    ...place(corner, 'From nearest corner'),
+    ...place(corner ? 0 : 1, 'From the other corner'),
+    ...(o.kind === 'gap' ? rows([['Height', 'Full wall']]) : number(`Height${o.kind === 'window' ? '' : guess}`, 'height', o.head - o.sill)),
+    ...(o.kind === 'window' ? [...number(`Sill above floor${guess}`, 'sill', o.sill), ...number(`Head above floor${guess}`, 'head', o.head)] : []),
+    ...rows([['Read from', o.from]]),
+  ];
+}
+
+function renderSelected(message = '') {
+  // the boxes are made again after a change, so the one in use gets the keyboard back
+  const active = $('selected').contains(document.activeElement) ? document.activeElement!.id : '';
+  drawSelected(message);
+  if (active) document.getElementById(active)?.focus();
+}
+
+function drawSelected(message: string) {
   const title = document.createElement('h2');
-  title.textContent = selected ? `Selected: ${selected}` : 'Selected';
-  const body = document.createElement(selected ? 'dl' : 'p');
   const wall = house?.walls.find((w) => w.id === selected);
   const opening = house?.openings?.find((o) => o.id === selected);
+  const was = opening && drawn.get(opening);
+  const called = was && was.kind !== opening.kind ? `${opening.id}, now ${opening.kind === 'gap' ? 'an open gap' : `a ${opening.kind}`}` : selected;
+  title.textContent = selected ? `Selected: ${called}` : 'Selected';
+  const body = document.createElement(selected ? 'dl' : 'p');
   if (wall) {
     const layers = wall.layers.map((l) => `${capital(l.material)} ${Math.round(l.thickness)}`).join(', ');
     body.append(...rows([
@@ -46,15 +163,7 @@ function renderSelected() {
       ...(wall.from ? [['Type read from', wall.from === 'hatch' ? 'Brick hatch' : 'Thickness'] as [string, string]] : []),
     ]));
   } else if (opening) {
-    const guess = opening.assumed ? ' (assumed)' : '';
-    body.append(...rows([
-      ['Type', capital(opening.kind)],
-      ['Width', mm(opening.width)],
-      ['Height', mm(opening.head - opening.sill)],
-      ['Sill above floor', mm(opening.sill) + (opening.kind === 'window' ? guess : '')],
-      ['Head above floor', mm(opening.head) + guess],
-      ['Height read from', opening.from],
-    ]));
+    body.append(...openingForm(opening));
   } else if (house?.roof && selected) {
     body.append(...rows([
       ['Shape', capital(house.roof.shape)],
@@ -63,9 +172,36 @@ function renderSelected() {
     ]));
   } else {
     body.className = 'note';
-    body.textContent = house ? (house.roof ? 'Click a wall or the roof.' : 'Click a wall, or the wall over a door or window.') : 'Nothing to select yet.';
+    body.textContent = house ? (house.roof ? 'Click a wall or the roof.' : 'Click a wall, door or window.') : 'Nothing to select yet.';
   }
   $('selected').replaceChildren(title, body);
+  const far = opening ? toCorner(opening, corner) : null;
+  if (opening && far !== null) {
+    const { u, shift } = opening;
+    const [x, y] = opening.sides[corner].face;
+    const at = (by: number): [number, number] => [x + u[0] * by, y + u[1] * by];
+    view.measure([at(shift), at(shift + (corner ? far : -far))]);
+  } else view.measure(null);
+  if (!opening) return;
+  if (message) {
+    const p = document.createElement('p');
+    p.className = 'note problem';
+    p.textContent = message;
+    $('selected').append(p);
+  }
+  const before = drawn.get(opening);
+  if (!before) return;
+  const undo = document.createElement('button');
+  undo.className = 'open';
+  undo.textContent = 'Back to the drawing';
+  undo.addEventListener('click', () => {
+    setOpening(opening, before);
+    const back = Math.abs(opening.shift - before.shift) < 0.5;
+    if (back) drawn.delete(opening);
+    corner = nearestCorner(opening);
+    drawSelected(back ? '' : 'Another opening is in its old place. Move that one first.');
+  });
+  $('selected').append(undo);
 }
 
 const nameBox = $<HTMLInputElement>('name');
@@ -76,10 +212,22 @@ function setName(name: string) {
 nameBox.addEventListener('change', () => setName(nameBox.value.trim() || 'Untitled house'));
 nameBox.addEventListener('keydown', (e) => { if (e.key === 'Enter') nameBox.blur(); });
 
+function renderFound() {
+  const h = house;
+  $('found').replaceChildren(...rows([
+    ['Walls', h ? String(h.walls.length) : '-'],
+    ...(h?.openings ? ([['Windows', 'window'], ['Doors', 'door'], ['Doorways', 'doorway'], ['Open gaps', 'gap']] as const).map(([name, kind]): [string, string] => [name, String(h.openings!.filter((o) => o.kind === kind).length)]) : []),
+    ['Wall height', h ? mm(h.wallHeight) + (h.heightAssumed ? ' (assumed)' : '') : '-'],
+    ['Overall size', h ? `${Math.round(h.length).toLocaleString('en-AU')} x ${mm(h.width)}` : '-'],
+    ...(h?.roof ? [['Roof', capital(h.roof.shape)], ['Roof pitch', `${h.roof.pitch} deg`], ['Eaves', mm(h.roof.eaves)], ['Top of roof', mm(h.top)]] as [string, string][] : []),
+  ]));
+}
+
 /** Show a house, or the start screen with a message. */
 function show(h: House | null, name: string, source: string, title = '', text = '') {
   house = h;
   selected = null;
+  drawn.clear();
   distances = {};
   asking = null;
   setName(name);
@@ -89,13 +237,7 @@ function show(h: House | null, name: string, source: string, title = '', text = 
   $('empty-title').textContent = title;
   $('empty-text').textContent = text;
   $('layer-form').hidden = true;
-  $('found').replaceChildren(...rows([
-    ['Walls', h ? String(h.walls.length) : '-'],
-    ...(h?.openings ? ([['Windows', 'window'], ['Doors', 'door'], ['Doorways', 'doorway'], ['Open gaps', 'gap']] as const).map(([name, kind]): [string, string] => [name, String(h.openings!.filter((o) => o.kind === kind).length)]) : []),
-    ['Wall height', h ? mm(h.wallHeight) + (h.heightAssumed ? ' (assumed)' : '') : '-'],
-    ['Overall size', h ? `${Math.round(h.length).toLocaleString('en-AU')} x ${mm(h.width)}` : '-'],
-    ...(h?.roof ? [['Roof', capital(h.roof.shape)], ['Roof pitch', `${h.roof.pitch} deg`], ['Eaves', mm(h.roof.eaves)], ['Top of roof', mm(h.top)]] as [string, string][] : []),
-  ]));
+  renderFound();
   $('notes').replaceChildren(...(h?.notes ?? []).map((note) => {
     const li = document.createElement('li');
     li.textContent = note;
@@ -219,6 +361,8 @@ $('fit').addEventListener('click', () => view.fit());
 
 view.onSelect = (id) => {
   selected = id;
+  const picked = house?.openings?.find((o) => o.id === id);
+  if (picked) corner = nearestCorner(picked);
   view.select(id);
   renderSelected();
 };

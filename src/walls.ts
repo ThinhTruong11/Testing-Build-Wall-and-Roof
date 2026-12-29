@@ -8,7 +8,7 @@
 // 4. Each wall is split into its layers, from the brick hatch or else from its thickness.
 // 5. The gaps are told apart (openings.ts), and the wall under and over each door and window is built.
 import type { Drawing, Hatch, Segment } from './dxf.ts';
-import type { House, Leaf, Material, Opening, P2, Station, Wall } from './house.ts';
+import { wallAround, type House, type Leaf, type Material, type Opening, type P2, type Side, type Station, type Wall } from './house.ts';
 import { isWallLayer, layerName, type LayerChoice } from './layers.ts';
 import { wallHeight } from './levels.ts';
 import { findOpenings, type Place, type Strip } from './openings.ts';
@@ -694,18 +694,64 @@ export function readWalls(d: Drawing, choice: LayerChoice): House | null {
   const decided = findOpenings(d, order.map((w) => strip(w)), places, facing, local, unit, height, notes);
   const at = ({ place: p }: { place: Place }) => spot(order[p.wall].dir, (p.t0 + p.t1) / 2, (p.lo + p.hi) / 2);
   decided.sort((a, b) => Math.round((at(a)[1] - at(b)[1]) / 100) || at(a)[0] - at(b)[0]);
+  /** What is next to an opening on one side of it. The wall ends are added once the walls are built. */
+  const beside = (p: Place, k: 0 | 1): Side => {
+    const s = k ? 1 : -1;
+    const start = k ? p.t1 : p.t0;
+    const me = order[p.wall];
+    // to the end of the line of wall, over the openings in it, but not on into another kind of wall
+    const line = [
+      ...found.filter((w) => w.dir === me.dir && w.lo < p.hi && w.hi > p.lo).map((w) => ({ t0: w.t0 - w.reach[0], t1: w.t1 + w.reach[1], lo: w.lo, hi: w.hi, stopped: w.joined[k] })),
+      ...decided.map((o) => o.place).filter((o) => order[o.wall].dir === me.dir && o.lo < p.hi && o.hi > p.lo).map((o) => ({ ...o, stopped: false })),
+    ];
+    let [end, stopped, faceLo, faceHi] = [start, true, NaN, NaN];
+    for (;;) {
+      const on = line.filter((x) => (k ? x.t0 <= end + TOL && x.t1 > end + TOL : x.t1 >= end - TOL && x.t0 < end - TOL)
+        && (Number.isNaN(faceLo) || (near(x.lo, faceLo, TOL) && near(x.hi, faceHi, TOL)))).sort((a, b) => (k ? b.t1 - a.t1 : a.t0 - b.t0))[0];
+      if (!on) break;
+      ({ stopped, lo: faceLo, hi: faceHi } = on);
+      end = k ? on.t1 : on.t0;
+    }
+    const wallEnd = (end - start) * s;
+    // walls standing out from a face of the wall make the corners
+    const cornerAt = (c: number) => {
+      const from = spot(me.dir, start, c);
+      const hits = found.filter((v) => Math.abs(dot(v.dir.n, me.dir.u)) >= 0.17).flatMap((v) => {
+        const [t, across] = [dot(from, v.dir.u), dot(from, v.dir.n)];
+        const [du, dn] = [dot(me.dir.u, v.dir.u) * s, dot(me.dir.u, v.dir.n) * s];
+        const d = Math.min((v.lo - across) / dn, (v.hi - across) / dn);
+        const at = t + du * d;
+        return d >= -TOL && at >= v.t0 - v.reach[0] - TOL && at <= v.t1 + v.reach[1] + TOL ? [Math.max(0, d)] : [];
+      });
+      return Math.min(Infinity, ...hits);
+    };
+    const OUT = 10;
+    const faces = [{ c: p.lo, d: cornerAt(p.lo - OUT) }, { c: p.hi, d: cornerAt(p.hi + OUT) }];
+    // measured in the room, not outdoors
+    const side = built[p.wall].side;
+    const face = side ? faces[side > 0 ? 0 : 1] : [...faces].sort((a, b) => a.d - b.d)[0];
+    const others = decided.flatMap(({ place: o }, opening) => {
+      if (o === p || order[o.wall].dir !== me.dir || o.lo >= p.hi || o.hi <= p.lo) return [];
+      const distance = k ? o.t0 - p.t1 : p.t0 - o.t1;
+      return distance >= -TOL ? [{ opening, distance: Math.max(0, distance) }] : [];
+    });
+    // the layers of a corner stop one after the other, so the corner in the room can be a little past the wall's end
+    const corner = face.d <= wallEnd + (stopped ? MAX_WALL : TOL) ? face.d : stopped ? wallEnd : null;
+    return { corner, room: Math.min(wallEnd, ...faces.map((f) => f.d)), face: spot(me.dir, start, face.c), others, ends: [] };
+  };
   const unnamed: Record<string, number> = {};
   const openings = decided.map(({ place, kind, name, sill, head, assumed, from }, i): Opening => {
     const w = order[place.wall];
     const g = gapAt.get(place);
-    const leaves = w.skins.flatMap((s) => {
+    const solid = w.skins.map((s) => {
       const near: Stop = g && !g.end ? stopAt(w, g.far) : (c) => (g ? place.t0 : Math.max(place.t0, endOf(w, s, 0)(c)));
       const far: Stop = g?.end ? stopAt(w, g.far) : (c) => (g ? place.t1 : Math.min(place.t1, endOf(w, s, 1)(c)));
-      return [[0, sill], [head, height]].filter(([base, top]) => top - base > 1).map(([base, top]) => toLeaf(w, s, near, far, base, top));
+      return toLeaf(w, s, near, far, 0, height);
     });
     const label = { window: 'Window', door: 'Door', doorway: 'Doorway', gap: 'Gap' }[kind];
     const id = `${label} ${name ?? (unnamed[kind] = (unnamed[kind] ?? 0) + 1)}`;
-    return { id: decided.slice(0, i).some((o) => name && o.name === name) ? `${id} (${i + 1})` : id, kind, name, width: place.t1 - place.t0, sill, head, assumed, from, leaves };
+    return { id: decided.slice(0, i).some((o) => name && o.name === name) ? `${id} (${i + 1})` : id, kind, name, width: place.t1 - place.t0, sill, head, assumed, from, solid, leaves: wallAround(solid, sill, head),
+      wall: `Wall ${place.wall + 1}`, within: place.as !== 'gap', u: w.dir.u, sides: [beside(place, 0), beside(place, 1)], shift: 0, filler: [] };
   });
   const cutsIn = (w: Found) => decided.filter((o) => o.place.as !== 'gap' && order[o.place.wall] === w).map((o) => o.place);
 
@@ -718,6 +764,19 @@ export function readWalls(d: Drawing, choice: LayerChoice): House | null {
     layers: w.skins.map((s) => ({ material: s.material, thickness: s.hi - s.lo })),
     leaves: w.skins.flatMap((s) => layerParts(w, s, cutsIn(w), height)),
     check: length(w) < SHORT && !w.joined[0] && !w.joined[1] && !inLine(w),
+  }));
+
+  decided.forEach(({ place: p }, i) => openings[i].sides.forEach((side, k) => {
+    const { dir } = order[p.wall];
+    walls.forEach((w, wall) => {
+      if (order[wall].dir !== dir) return;
+      w.leaves.forEach((l, leaf) => {
+        const station = k ? 0 : 1;
+        const { p: a, q: b } = l.stations[station];
+        const c = (dot(a, dir.n) + dot(b, dir.n)) / 2;
+        if (c > p.lo && c < p.hi && near(dot(a, dir.u), k ? p.t1 : p.t0, TOL)) side.ends.push({ wall, leaf, station });
+      });
+    });
   }));
 
   const checks = walls.filter((w) => w.check).map((w) => w.id);
