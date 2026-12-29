@@ -34,15 +34,26 @@ function renderSelected() {
   title.textContent = selected ? `Selected: ${selected}` : 'Selected';
   const body = document.createElement(selected ? 'dl' : 'p');
   const wall = house?.walls.find((w) => w.id === selected);
+  const opening = house?.openings?.find((o) => o.id === selected);
   if (wall) {
-    const layers = wall.leaves.map((l) => `${capital(l.material)} ${Math.round(l.thickness)}`).join(', ');
+    const layers = wall.layers.map((l) => `${capital(l.material)} ${Math.round(l.thickness)}`).join(', ');
     body.append(...rows([
       ['Type', wall.kind],
       ['Length', mm(wall.length)],
       ['Thickness', mm(wall.thickness)],
       ['Height', mm(wall.top)],
-      ...(wall.leaves.length > 1 ? [['Layers, outside in', layers] as [string, string]] : []),
+      ...(wall.layers.length > 1 ? [['Layers, outside in', layers] as [string, string]] : []),
       ...(wall.from ? [['Type read from', wall.from === 'hatch' ? 'Brick hatch' : 'Thickness'] as [string, string]] : []),
+    ]));
+  } else if (opening) {
+    const guess = opening.assumed ? ' (assumed)' : '';
+    body.append(...rows([
+      ['Type', capital(opening.kind)],
+      ['Width', mm(opening.width)],
+      ['Height', mm(opening.head - opening.sill)],
+      ['Sill above floor', mm(opening.sill) + (opening.kind === 'window' ? guess : '')],
+      ['Head above floor', mm(opening.head) + guess],
+      ['Height read from', opening.from],
     ]));
   } else if (house?.roof && selected) {
     body.append(...rows([
@@ -52,7 +63,7 @@ function renderSelected() {
     ]));
   } else {
     body.className = 'note';
-    body.textContent = house ? (house.roof ? 'Click a wall or the roof.' : 'Click a wall.') : 'Nothing to select yet.';
+    body.textContent = house ? (house.roof ? 'Click a wall or the roof.' : 'Click a wall, or the wall over a door or window.') : 'Nothing to select yet.';
   }
   $('selected').replaceChildren(title, body);
 }
@@ -80,7 +91,7 @@ function show(h: House | null, name: string, source: string, title = '', text = 
   $('layer-form').hidden = true;
   $('found').replaceChildren(...rows([
     ['Walls', h ? String(h.walls.length) : '-'],
-    ...(h && h.openings !== null ? [['Openings', String(h.openings)] as [string, string]] : []),
+    ...(h?.openings ? ([['Windows', 'window'], ['Doors', 'door'], ['Doorways', 'doorway'], ['Open gaps', 'gap']] as const).map(([name, kind]): [string, string] => [name, String(h.openings!.filter((o) => o.kind === kind).length)]) : []),
     ['Wall height', h ? mm(h.wallHeight) + (h.heightAssumed ? ' (assumed)' : '') : '-'],
     ['Overall size', h ? `${Math.round(h.length).toLocaleString('en-AU')} x ${mm(h.width)}` : '-'],
     ...(h?.roof ? [['Roof', capital(h.roof.shape)], ['Roof pitch', `${h.roof.pitch} deg`], ['Eaves', mm(h.roof.eaves)], ['Top of roof', mm(h.top)]] as [string, string][] : []),

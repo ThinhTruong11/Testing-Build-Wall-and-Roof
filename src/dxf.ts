@@ -4,7 +4,21 @@ import type { P2 } from './house.ts';
 
 export interface Segment { layer: string; a: P2; b: P2 }
 export interface Hatch { layer: string; pattern: string; loops: P2[][] }
-export interface Text { text: string; at: P2; height: number }
+export interface Text {
+  text: string;
+  layer: string;
+  /** where it is placed, and roughly its middle */
+  at: P2;
+  mid: P2;
+  height: number;
+}
+/** A placed block: the corners of the box round it, turned as the block is, and the layers drawn on in it. */
+export interface Insert { name: string; layer: string; corners: P2[]; layers: string[] }
+/** An elevation, in its own coordinates. */
+export interface Elevation { name: string; segments: Segment[]; texts: Text[] }
+
+/** Blocks with these names are elevations. They are kept apart from the plan. */
+const ELEVATION = /_E[1-8]$/i;
 
 export interface Drawing {
   /** mm in one drawing unit, or null when the file does not say */
@@ -12,6 +26,8 @@ export interface Drawing {
   segments: Segment[];
   hatches: Hatch[];
   texts: Text[];
+  inserts: Insert[];
+  elevations: Elevation[];
   /** things that are not read, by layer: arcs, curved polyline parts, multilines and so on */
   skipped: Map<string, number>;
 }
@@ -21,7 +37,7 @@ export class DrawingError extends Error {}
 
 type Pair = [code: number, value: string];
 interface Entity { type: string; pairs: Pair[]; vertices: Entity[] }
-interface Block { base: P2; entities: Entity[] }
+interface Block { name: string; base: P2; entities: Entity[] }
 /** x' = a x + c y + e, y' = b x + d y + f */
 type Matrix = [number, number, number, number, number, number];
 
@@ -77,6 +93,7 @@ function readFile(source: string) {
     const type = raw.trim();
     if (current?.type === 'BLOCK' && block) {
       block.base = [num(current, 10), num(current, 20)];
+      block.name = text(current, 2);
       blocks.set(text(current, 2).toUpperCase(), block);
     }
     current = null;
@@ -84,14 +101,14 @@ function readFile(source: string) {
     else if (type === 'ENDSEC') section = '';
     else if (section !== 'BLOCKS' && section !== 'ENTITIES') continue;
     else if (type === 'BLOCK') {
-      block = { base: [0, 0], entities: [] };
+      block = { name: '', base: [0, 0], entities: [] };
       current = { type, pairs: [], vertices: [] };
     } else if (type === 'ENDBLK') block = parent = null;
     else if (type === 'SEQEND') parent = null;
     else {
       current = { type, pairs: [], vertices: [] };
       if (type === 'VERTEX' && parent) parent.vertices.push(current);
-      else if (type !== 'ATTRIB') {
+      else {
         parent = type === 'POLYLINE' ? current : null;
         (section === 'BLOCKS' ? block?.entities : model)?.push(current);
       }
@@ -147,10 +164,30 @@ const plainText = (s: string) => s
   .replace(/\s+/g, ' ')
   .trim();
 
+/** Roughly the middle of a text, from the point it is placed by. */
+function textMiddle(e: Entity, whole: string): P2 {
+  const [x, y, h] = [num(e, 10), num(e, 20), num(e, 40)];
+  const lines = e.type === 'MTEXT' ? whole.split('\\P').map(plainText) : [plainText(whole)];
+  const [w, tall] = [0.7 * h * Math.max(...lines.map((l) => l.length)), h * (1 + 1.6 * (lines.length - 1))];
+  let [dx, dy] = [w / 2, h / 2];
+  let turn = (num(e, 50) * Math.PI) / 180;
+  if (e.type === 'MTEXT') {
+    const place = Math.max(1, num(e, 71, 1)) - 1; // 0 to 8: left, middle, right, from the top row down
+    dx = [w / 2, 0, -w / 2][place % 3];
+    dy = [-tall / 2, 0, tall / 2][Math.floor(place / 3)] ?? 0;
+    if (e.pairs.some((p) => p[0] === 11)) turn = Math.atan2(num(e, 21), num(e, 11));
+  }
+  return [x + dx * Math.cos(turn) - dy * Math.sin(turn), y + dx * Math.sin(turn) + dy * Math.cos(turn)];
+}
+
 export function readDxf(source: string): Drawing {
   const { unit, blocks, model } = readFile(source);
-  const out: Drawing = { unit, segments: [], hatches: [], texts: [], skipped: new Map() };
+  const out: Drawing = { unit, segments: [], hatches: [], texts: [], inserts: [], elevations: [], skipped: new Map() };
   const skip = (layer: string) => out.skipped.set(layer, (out.skipped.get(layer) ?? 0) + 1);
+
+  // where things are and on which layers, to size the blocks they are in
+  let marks: { at: P2; layer: string }[] = [];
+  const scales = new Map<string, number>();
 
   const read = (entities: Entity[], m: Matrix, from: string | null, depth: number) => {
     for (const e of entities) {
@@ -159,7 +196,9 @@ export function readDxf(source: string): Drawing {
       const own = text(e, 8, '0');
       const layer = own === '0' && from !== null ? from : own;
       if (e.type === 'LINE') {
-        out.segments.push({ layer, a: apply(m, [num(e, 10), num(e, 20)]), b: apply(m, [num(e, 11), num(e, 21)]) });
+        const [a, b] = [apply(m, [num(e, 10), num(e, 20)]), apply(m, [num(e, 11), num(e, 21)])];
+        out.segments.push({ layer, a, b });
+        marks.push({ at: a, layer }, { at: b, layer });
       } else if (e.type === 'LWPOLYLINE' || e.type === 'POLYLINE') {
         const points: { at: P2; bulge: number }[] = [];
         if (e.type === 'POLYLINE') {
@@ -177,6 +216,7 @@ export function readDxf(source: string): Drawing {
           }
         }
         const t = times(m, facing(e));
+        for (const p of points) marks.push({ at: apply(t, p.at), layer });
         const sides = num(e, 70) & 1 ? points.length : points.length - 1;
         for (let i = 0; i < sides; i++) {
           if (Math.abs(points[i].bulge) > 1e-6) skip(layer);
@@ -185,12 +225,19 @@ export function readDxf(source: string): Drawing {
       } else if (e.type === 'HATCH') {
         const t = times(m, facing(e));
         out.hatches.push({ layer, pattern: text(e, 2).toUpperCase(), loops: hatchLoops(e).map((l) => l.map((p) => apply(t, p))) });
-      } else if (e.type === 'TEXT' || e.type === 'MTEXT') {
+      } else if (e.type === 'TEXT' || e.type === 'MTEXT' || e.type === 'ATTRIB') {
+        if (e.type === 'ATTRIB' && num(e, 70) & 1) continue; // not shown
         const whole = e.pairs.filter((p) => p[0] === 3 || p[0] === 1).map((p) => p[1]).join('');
-        out.texts.push({ text: plainText(whole), at: apply(m, [num(e, 10), num(e, 20)]), height: num(e, 40) * Math.hypot(m[0], m[1]) });
+        out.texts.push({ text: plainText(whole), layer, mid: apply(m, textMiddle(e, whole)), at: apply(m, [num(e, 10), num(e, 20)]), height: num(e, 40) * Math.hypot(m[0], m[1]) });
       } else if (e.type === 'INSERT') {
         const block = blocks.get(text(e, 2).toUpperCase());
         if (!block || depth > 12) continue;
+        if (ELEVATION.test(block.name)) {
+          scales.set(block.name, Math.abs(num(e, 41, 1)) * Math.hypot(m[0], m[1]));
+          continue;
+        }
+        const outer = marks;
+        marks = [];
         const [sx, sy, turn] = [num(e, 41, 1), num(e, 42, 1), (num(e, 50) * Math.PI) / 180];
         const [cos, sin] = [Math.cos(turn), Math.sin(turn)];
         for (let col = 0; col < Math.max(1, num(e, 70, 1)); col++) {
@@ -200,9 +247,47 @@ export function readDxf(source: string): Drawing {
             read(block.entities, times(times(times(m, facing(e)), place), [1, 0, 0, 1, -block.base[0], -block.base[1]]), layer, depth + 1);
           }
         }
+        if (marks.length) {
+          // the box lies along the block's own X
+          const axes = times(times(m, facing(e)), [cos, sin, -sin, cos, 0, 0]);
+          const long = Math.hypot(axes[0], axes[1]) || 1;
+          const u: P2 = [axes[0] / long, axes[1] / long];
+          let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
+          for (const { at: [x, y] } of marks) {
+            const [a, b] = [x * u[0] + y * u[1], y * u[0] - x * u[1]];
+            [x0, y0, x1, y1] = [Math.min(x0, a), Math.min(y0, b), Math.max(x1, a), Math.max(y1, b)];
+          }
+          const corners = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(([a, b]): P2 => [a * u[0] - b * u[1], a * u[1] + b * u[0]]);
+          out.inserts.push({ name: block.name, layer, corners, layers: [...new Set(marks.map((k) => k.layer))] });
+        }
+        for (const k of marks) outer.push(k);
+        marks = outer;
+      } else if (e.type === 'ACAD_TABLE') {
+        // a table is drawn by a block of its own
+        const block = blocks.get(text(e, 2).toUpperCase());
+        const [x, y, turn] = [num(e, 10), num(e, 20), Math.atan2(num(e, 21), num(e, 11, 1))];
+        if (block && depth <= 12) read(block.entities, times(m, [Math.cos(turn), Math.sin(turn), -Math.sin(turn), Math.cos(turn), x, y]), layer, depth + 1);
+      } else if (e.type === 'ARC' || e.type === 'CIRCLE') {
+        const t = times(m, facing(e));
+        const [from, to] = e.type === 'ARC' ? [num(e, 50), num(e, 51)] : [0, 360];
+        const sweep = (((to - from) % 360) + 360) % 360 || 360;
+        for (let k = 0; k <= 12; k++) {
+          const a = ((from + (sweep * k) / 12) * Math.PI) / 180;
+          marks.push({ at: apply(t, [num(e, 10) + num(e, 40) * Math.cos(a), num(e, 20) + num(e, 40) * Math.sin(a)]), layer });
+        }
+        skip(layer);
       } else if (NOT_READ.has(e.type)) skip(layer);
     }
   };
   read(model, [1, 0, 0, 1, 0, 0], null, 0);
-  return out;
+  // elevations count even when they are not placed in the drawing
+  const plan = { ...out, skipped: new Map(out.skipped) };
+  for (const block of blocks.values()) {
+    if (!ELEVATION.test(block.name)) continue;
+    Object.assign(out, { segments: [], texts: [], hatches: [], inserts: [] });
+    const k = scales.get(block.name) || 1;
+    read(block.entities, [k, 0, 0, k, 0, 0], null, 1);
+    plan.elevations.push({ name: block.name, segments: out.segments, texts: out.texts });
+  }
+  return plan;
 }

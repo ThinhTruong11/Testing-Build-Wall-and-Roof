@@ -2,7 +2,7 @@
 New rule to build wall
 
 A test app that rebuilds, in 3D, a house that already has drawings. It is not for designing a new
-house, so walls and roof are not drawn or sized by hand. So far it reads the walls; doors, windows, slab
+house, so walls and roof are not drawn or sized by hand. So far it reads the walls, doors and windows; slab
 and roof come later.
 
 ## Run it
@@ -17,8 +17,9 @@ Then open the address it prints. `npm run build` runs the type check and makes t
 ## What works
 
 - **Open drawing** reads the walls from a DXF file. A DWG has to be saved as DXF first. Walls come from the lines on
-  layer `GENERIC-WALL`, or from other wall layers when there is none, and brick from the `ANSI32` hatch. Every gap in
-  the lines is left open. The rules are in `docs/quy-tac-tuong.md` (in Vietnamese).
+  layer `GENERIC-WALL`, or from other wall layers when there is none, and brick from the `ANSI32` hatch. Doors and
+  windows are the gaps in the lines: from text on layer `GENERIC-OPENING` (`W1, 1.0H, 1.2W`) and the door or opening
+  schedule, then door and window blocks. Blocks ending in `_E1` to `_E8` are elevations and give the head heights. The rules are in `docs/quy-tac-tuong.md` (in Vietnamese).
 - The panel on the right lists what was found and what to check. Click a wall for its type and layers.
 - **Show a sample house** shows a made-up house, to see what a rebuilt one will look like.
 - The project or house name, top left: taken from the file name, click it to change it. It is not saved yet.
@@ -46,6 +47,9 @@ Sizes are for layout only. Nothing is design checked.
 | `src/dxf.ts` | Reads lines, hatches and text from a DXF file |
 | `src/layers.ts` | Picks the wall layers |
 | `src/walls.ts` | Finds the walls in the lines and builds the house |
+| `src/openings.ts` | Tells doors, windows and doorways apart and finds their sizes |
+| `src/schedule.ts` | Reads the door and opening schedules |
+| `src/elevations.ts` | Checks the openings against the elevations |
 | `src/levels.ts` | Wall height from the floor and ceiling levels |
 | `src/house.ts` | What a house is made of, and the made-up sample |
 | `src/command.ts` | The command line; the commands are listed in `src/main.ts` |

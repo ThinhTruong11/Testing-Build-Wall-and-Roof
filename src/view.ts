@@ -15,7 +15,7 @@ const TURN_MS = 350;
 
 const material = (color: number) => new THREE.MeshLambertMaterial({ color, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
 const leafMaterials = { plain: material(0xe3e6e8), brick: material(0xc08872), hebel: material(0xd4d3c6), timber: material(0xe3e6e8) };
-const materials = { roof: material(0x7d878f), slab: material(0xb9c0c5), planWall: new THREE.MeshBasicMaterial({ color: 0x7f8b93, transparent: true, opacity: 0.4 }), planSlab: new THREE.MeshBasicMaterial({ color: 0xffffff }), selected: material(0xd9604c) };
+const materials = { roof: material(0x7d878f), slab: material(0xb9c0c5), planWall: new THREE.MeshBasicMaterial({ color: 0x7f8b93, transparent: true, opacity: 0.4 }), planWindow: new THREE.MeshBasicMaterial({ color: 0x5aa2cf, transparent: true, opacity: 0.35 }), planSlab: new THREE.MeshBasicMaterial({ color: 0xffffff }), selected: material(0xd9604c) };
 const edgeMaterial = new THREE.LineBasicMaterial({ color: 0x3a444c });
 const cutMaterial = new THREE.MeshBasicMaterial({ color: 0x4a565f, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
 const cutEdgeMaterial = new THREE.LineBasicMaterial({ color: 0x1d262c });
@@ -46,21 +46,21 @@ function roofGeometry(under: P3[][]): THREE.BufferGeometry {
   return polygons([...under.map((f) => [...f].reverse()), ...under.map((f) => f.map(lift)), ...rim]);
 }
 
-/** One layer of a wall as a closed solid standing on the floor. */
-function leafGeometry({ stations }: Leaf): THREE.BufferGeometry {
+/** One layer of a wall as a closed solid. */
+function leafGeometry({ stations, base }: Leaf): THREE.BufferGeometry {
   const at = ([x, y]: P2, z: number): P3 => [x, y, z];
   const [first, last] = [stations[0], stations[stations.length - 1]];
   const faces: P3[][] = [
-    [at(first.p, 0), at(first.p, first.top), at(first.q, first.top), at(first.q, 0)],
-    [at(last.p, 0), at(last.q, 0), at(last.q, last.top), at(last.p, last.top)],
+    [at(first.p, base), at(first.p, first.top), at(first.q, first.top), at(first.q, base)],
+    [at(last.p, base), at(last.q, base), at(last.q, last.top), at(last.p, last.top)],
   ];
   for (let i = 1; i < stations.length; i++) {
     const [a, b] = [stations[i - 1], stations[i]];
     faces.push(
-      [at(a.p, 0), at(b.p, 0), at(b.p, b.top), at(a.p, a.top)],
-      [at(a.q, 0), at(a.q, a.top), at(b.q, b.top), at(b.q, 0)],
+      [at(a.p, base), at(b.p, base), at(b.p, b.top), at(a.p, a.top)],
+      [at(a.q, base), at(a.q, a.top), at(b.q, b.top), at(b.q, base)],
       [at(a.p, a.top), at(b.p, b.top), at(b.q, b.top), at(a.q, a.top)],
-      [at(a.p, 0), at(a.q, 0), at(b.q, 0), at(b.p, 0)],
+      [at(a.p, base), at(a.q, base), at(b.q, base), at(b.p, base)],
     );
   }
   return polygons(faces);
@@ -146,6 +146,7 @@ export class HouseView {
 
   private build(h: House) {
     for (const w of h.walls) for (const leaf of w.leaves) this.add('walls', w.id, leafGeometry(leaf), leafMaterials[leaf.material]);
+    for (const o of h.openings ?? []) for (const leaf of o.leaves) this.add('walls', o.id, leafGeometry(leaf), leafMaterials[leaf.material], leaf.base > 0 ? 'over' : 'under');
     if (h.roof) this.add('roof', 'Roof', roofGeometry(h.roof.faces), materials.roof);
     if (!h.slab) return;
     const slab = new THREE.BoxGeometry(h.length * MM, h.width * MM, SLAB_THICKNESS * MM);
@@ -280,17 +281,21 @@ export class HouseView {
     return c;
   }
 
-  private add(part: Part, id: string, geometry: THREE.BufferGeometry, base: THREE.Material) {
+  private add(part: Part, id: string, geometry: THREE.BufferGeometry, base: THREE.Material, at: 'over' | 'under' | null = null) {
     const mesh = new THREE.Mesh(geometry, base);
-    mesh.userData = { id, base };
-    this.groups[part].add(mesh, new THREE.LineSegments(new THREE.EdgesGeometry(geometry, 5), edgeMaterial));
+    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geometry, 5), edgeMaterial);
+    mesh.userData = { id, base, at };
+    edges.userData = { at };
+    this.groups[part].add(mesh, edges);
   }
 
   private paint() {
     for (const [part, g] of Object.entries(this.groups) as [Part, THREE.Group][]) {
       // the floor plan looks down on the walls, so the roof is left off it
       g.visible = this.shown[part] && !(part === 'roof' && this.tab === 'plan');
-      for (const o of g.children) if (o instanceof THREE.Mesh) o.material = o.userData.id === this.selected ? materials.selected : this.tab === 'plan' && part === 'walls' ? materials.planWall : this.tab === 'plan' && part === 'slab' ? materials.planSlab : o.userData.base;
+      // nor is the wall over a door or window: there the plan shows an opening
+      for (const o of g.children) o.visible = !(this.tab === 'plan' && o.userData.at === 'over');
+      for (const o of g.children) if (o instanceof THREE.Mesh) o.material = o.userData.id === this.selected ? materials.selected : this.tab === 'plan' && part === 'walls' ? (o.userData.at ? materials.planWindow : materials.planWall) : this.tab === 'plan' && part === 'slab' ? materials.planSlab : o.userData.base;
     }
     this.paintCut();
     this.draw();
@@ -322,7 +327,7 @@ export class HouseView {
   }
 
   private pick(e: PointerEvent): string | null {
-    const meshes = [this.groups.walls, this.groups.roof].filter((g) => g.visible).flatMap((g) => g.children.filter((o) => o instanceof THREE.Mesh));
+    const meshes = [this.groups.walls, this.groups.roof].filter((g) => g.visible).flatMap((g) => g.children.filter((o) => o instanceof THREE.Mesh && o.visible));
     // not the part that is cut away
     const plane = this.section && this.tab === '3d' ? clipPlane(this.section) : null;
     return this.ray(e).intersectObjects(meshes, false).find((h) => !plane || plane.distanceToPoint(h.point) >= 0)?.object.userData.id ?? null;

@@ -13,7 +13,28 @@ export interface Station { p: P2; q: P2; top: number }
 export interface Leaf {
   material: Material;
   thickness: number;
+  /** height of its underside: 0 on the floor, more above a door or window */
+  base: number;
   stations: Station[];
+}
+
+/** gap: open from the floor to the top of the wall */
+export type OpeningKind = 'window' | 'door' | 'doorway' | 'gap';
+
+export interface Opening {
+  id: string;
+  kind: OpeningKind;
+  /** as written on the drawing: W1, D02 */
+  name: string | null;
+  width: number;
+  sill: number;
+  head: number;
+  /** a height is a guess, as the drawing does not give it */
+  assumed: boolean;
+  /** what the sizes were read from */
+  from: string;
+  /** the wall under and over it */
+  leaves: Leaf[];
 }
 
 export interface Wall {
@@ -25,6 +46,8 @@ export interface Wall {
   thickness: number;
   top: number;
   /** from the outside in, where the outside is known */
+  layers: { material: Material; thickness: number }[];
+  /** the layers as built: one with a door in it is in two parts */
   leaves: Leaf[];
   /** a short piece standing alone, which may be a stray line */
   check: boolean;
@@ -44,8 +67,8 @@ export interface House {
   length: number;
   width: number;
   walls: Wall[];
-  /** gaps in the walls; null when they were not looked for */
-  openings: number | null;
+  /** null when they were not looked for */
+  openings: Opening[] | null;
   roof: Roof | null;
   /** a plain slab under the whole house */
   slab: boolean;
@@ -90,14 +113,14 @@ function sampleWalls(h: Sizes): Wall[] {
     });
     return {
       id, kind: 'Sample wall', from: null, length: Math.hypot(b[0] - a[0], b[1] - a[1]), thickness: t,
-      top: Math.max(...stations.map((s) => s.top)), leaves: [{ material: 'plain', thickness: t, stations }], check: false,
+      top: Math.max(...stations.map((s) => s.top)), layers: [{ material: 'plain', thickness: t }], leaves: [{ material: 'plain', thickness: t, base: 0, stations }], check: false,
     };
   };
   return [
-    make('W1', [t, 0], [L - t, 0], [0, 1]),
-    make('W2', [L, 0], [L, W], [-1, 0]),
-    make('W3', [L - t, W], [t, W], [0, -1]),
-    make('W4', [0, W], [0, 0], [1, 0]),
+    make('Wall 1', [t, 0], [L - t, 0], [0, 1]),
+    make('Wall 2', [L, 0], [L, W], [-1, 0]),
+    make('Wall 3', [L - t, W], [t, W], [0, -1]),
+    make('Wall 4', [0, W], [0, 0], [1, 0]),
   ];
 }
 

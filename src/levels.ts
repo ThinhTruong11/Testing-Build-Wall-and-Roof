@@ -5,7 +5,7 @@ const RL = /\bRL\s*[:=]?\s*(\d{1,4}\.\d{1,3})\b/i;
 const BARE = /(?<![\d.])(\d{1,4}\.\d{2,3})(?![\d.])/;
 const ONLY = /^(?:RL\s*)?\d{1,4}\.\d{2,3}$/i;
 
-function label(text: string): 'floor' | 'ceiling' | null {
+export function label(text: string): 'floor' | 'ceiling' | null {
   if (/\b(NGL|EGL|GROUND\s+LINE)\b/i.test(text)) return null;
   if (/\b(CEILING|CLG|[GF]\.?C\.?L|TOP\s+OF\s+WALL|TOW|PLATE)\b/i.test(text)) return 'ceiling';
   if (/\b(FFL|F\.F\.L|FLOOR|SLAB)\b/i.test(text)) return 'floor';

@@ -1,6 +1,6 @@
 # Quy tắc tạo tường
 
-Đã duyệt cho bước đầu: đọc tường. Bước nhận cửa chưa duyệt. Các quy tắc này để đọc bản vẽ và dựng lại hình, không phải kiểm tra kết cấu.
+Đã duyệt: đọc tường và nhận cửa. Các quy tắc này để đọc bản vẽ và dựng lại hình, không phải kiểm tra kết cấu.
 Đơn vị: mm.
 
 ## 1. Các loại tường
@@ -68,17 +68,10 @@ dấu cách (`INTERNAL_WALL` như `INTERNAL WALL`). Layer từ file xref cũng t
 
 ## 3. Khoảng trống giữa các đoạn tường
 
-### Bước đầu: chỉ dựng theo nét tường
-
 - Có nét tường ở đâu thì dựng tường ở đó, đúng chiều dài nét vẽ.
-- Chỗ không có nét tường là một khoảng trống (opening), hở từ sàn tới đỉnh tường, rộng đúng như bản vẽ.
-- Chưa phân biệt cửa đi, cửa sổ hay lối đi, và chưa dựng tường phía trên hay phía dưới khoảng trống.
-- Mọi chỗ đứt nét đều để trống, dù hẹp. App không tự nối hai đoạn tường.
+- Mọi chỗ đứt nét đều là khoảng trống, dù hẹp, rộng đúng như bản vẽ. App không tự nối hai đoạn tường.
+- Khoảng trống nào là cửa thì xét theo mục 7.
 - Nếu một mặt tường vẫn được vẽ liền, chỉ mặt kia mất nét, thì tường vẫn liền (nét kia bị che).
-
-### Bước sau: nhận cửa (chưa duyệt)
-
-Dùng block cửa và bảng cửa để biết khoảng trống nào là cửa đi, cửa sổ hay lối đi, rồi dựng phần tường phía trên và dưới cửa.
 
 ## 4. Chiều cao
 
@@ -105,3 +98,56 @@ Chỗ nào dùng số mặc định thì app phải ghi rõ là "assumed" (giả
 - Mọi phần gỗ (khung gỗ tường ngoài và tường gỗ trong nhà) dùng một màu xám, giống nhau ở chế độ thường và See-through walls.
 - Ở chế độ See-through walls, mọi lớp tường đều nhìn xuyên được, kể cả gỗ.
 - Mặt bằng 2D tô mọi tường một màu xám trong, thấy được lưới bên dưới.
+
+## 7. Cửa (đã duyệt)
+
+### Thứ tự xét duyệt cửa
+
+Mỗi khoảng trống trên đường tường được xét lần lượt từ bước 1. Đúng ở bước nào thì nhận theo bước đó, không xét tiếp.
+
+| Bước | Trên bản vẽ | Kết quả |
+| --- | --- | --- |
+| 1 | Có text layer `GENERIC-OPENING` kề bên | Cửa đi hoặc cửa sổ, theo tên trên text |
+| 2 | Trống 450 tới 3000, có block cửa | Cửa đi hoặc cửa sổ, theo layer của block |
+| 3 | Trống tới 6500, block cửa đi phủ ít nhất 90% | Cửa garage hoặc cửa trượt lớn |
+| 4 | Một mặt tường vẫn vẽ liền | Tường liền |
+| 5 | Trống tới 1200, không có text và block | Lối đi, có tường phía trên |
+| 6 | Trống trên 1200, không có text và block | Khoảng hở từ sàn tới đỉnh tường |
+
+- Tường vẽ liền mà có block cửa nằm đè từ 300 trở lên: vẫn là cửa.
+- Bước 1: "kề bên" là text cách khoảng trống không quá 1500. Mỗi text dùng cho một khoảng trống, gần nhất trước.
+- Bước 1: tên bắt đầu bằng `W` là cửa sổ; `D`, `SD`, `GD` là cửa đi.
+- Bước 2 và 3: layer có tên chứa `DOOR` là cửa đi; chứa `WINDOW`, `GLAZ`, `WIN` hoặc `WIND` là cửa sổ.
+- Bước 5: trống dưới 450 vẫn để hở tới đỉnh tường, không nối lại, như mục 3.
+- Text không tìm được khoảng trống nào: app báo để kiểm tra, không tự đục tường.
+
+### Thứ tự lấy kích thước
+
+1. Text trên layer `GENERIC-OPENING`, ví dụ `W1, 1.0H, 1.2W`: tên W1, cao 1000, rộng 1200. Số tính bằng mét.
+2. Bảng `DOOR SCHEDULE` hoặc `OPENING SCHEDULE`, tra theo tên cửa (`W1`, `D02`, `SD01`, `GD1`).
+3. Cỡ ghi trong tên block, ví dụ `820 x 2400`.
+4. Số mặc định, ghi "assumed": cửa đi bệ 0, đỉnh 2100; cửa sổ bệ 900, đỉnh 2100.
+
+- Text cùng kiểu trên layer khác, ví dụ `A-GLAZ-IDEN` hay `A-DOOR-IDEN`: không tự tạo cửa, nhưng cho tên và kích thước của
+  cửa đã nhận theo block.
+- `W1` và `W1'` là hai cửa khác nhau.
+- Text có ghi bề rộng thì ưu tiên khoảng trống kề bên có bề rộng gần đúng số đó (chênh tới 100).
+- Text và bảng ghi khác nhau: dùng số trên text và báo lại.
+- Bề rộng luôn dựng theo nét tường trên mặt bằng. Khoảng trống rộng hơn số ghi là bình thường, vì còn phần khung cửa.
+- Chỉ báo lại khi khoảng trống hẹp hơn số ghi quá 50, hoặc rộng hơn quá 100.
+- Biết chiều cao cửa sổ mà không biết bệ: giữ đỉnh cửa, trừ chiều cao cửa để ra bệ.
+- Cửa đi trong nhà cao 2400 thì đỉnh cửa sổ mặc định cũng theo 2400.
+
+### Kiểm tra với elevation
+
+- Elevation là các block có tên kết thúc bằng `_E1` tới `_E8`.
+- Sau khi nhận cửa, dùng elevation để kiểm tra lại vị trí và đỉnh cửa.
+- Có elevation thì đỉnh cửa lấy theo elevation, thay cho số mặc định.
+- Vị trí lệch quá 50, hoặc đỉnh cửa lệch quá 50 so với số ghi, thì báo lại.
+
+- App tự tìm elevation thuộc mặt nào của nhà, bằng cách so vị trí, bề rộng và tên cửa. Cần khớp ít nhất 2 cửa, hoặc 1 cửa
+  khớp cả tên. Không xác định được thì không dùng elevation đó và báo lại.
+
+### Tường quanh cửa
+
+- Phía trên cửa và phía dưới cửa sổ vẫn có tường, cùng loại và cùng các lớp với tường hai bên.
