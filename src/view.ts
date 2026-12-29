@@ -1,0 +1,334 @@
+// The drawing area: scene, 3D and floor plan cameras, mouse, and the meshes built from the house.
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { ViewCube } from './cube';
+import { clipPlane, cutFaces, type Section } from './section';
+import { ROOF_THICKNESS, roofFaces, SLAB_THICKNESS, walls, type House, type P3 } from './house';
+
+export type Tab = '3d' | 'plan';
+export type Part = 'walls' | 'roof' | 'slab' | 'grid';
+
+const MM = 0.001;
+/** The starting view: from the front left corner, a little above. */
+const HOME = new THREE.Vector3(-0.75, -1, 0.65);
+const TURN_MS = 350;
+
+const material = (color: number) => new THREE.MeshLambertMaterial({ color, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
+const materials = { wall: material(0xe3e6e8), roof: material(0x7d878f), slab: material(0xb9c0c5), planWall: new THREE.MeshBasicMaterial({ color: 0x4a565f }), planSlab: new THREE.MeshBasicMaterial({ color: 0xffffff }), selected: material(0xd9604c) };
+const edgeMaterial = new THREE.LineBasicMaterial({ color: 0x3a444c });
+const cutMaterial = new THREE.MeshBasicMaterial({ color: 0x4a565f, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
+const cutEdgeMaterial = new THREE.LineBasicMaterial({ color: 0x1d262c });
+
+/** A triangle soup from flat polygons. */
+function polygons(faces: P3[][]): THREE.BufferGeometry {
+  const pos: number[] = [];
+  for (const f of faces) for (let i = 1; i < f.length - 1; i++) for (const p of [f[0], f[i], f[i + 1]]) pos.push(...p.map((v) => v * MM));
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.computeVertexNormals();
+  return g;
+}
+
+/** The roof as a slab of even height: underside, top, and the edge strip all round. */
+function roofGeometry(h: House): THREE.BufferGeometry {
+  const lift = (p: P3): P3 => [p[0], p[1], p[2] + ROOF_THICKNESS];
+  const under = roofFaces(h);
+  const key = (p: P3) => p.map(Math.round).join();
+  const inner = new Set(under.flatMap((f) => f.map((p, i) => `${key(p)}|${key(f[(i + 1) % f.length])}`)));
+  const rim: P3[][] = [];
+  for (const f of under) {
+    f.forEach((p, i) => {
+      const q = f[(i + 1) % f.length];
+      // an edge shared by two faces is a ridge or hip, not the edge of the roof
+      if (!inner.has(`${key(q)}|${key(p)}`)) rim.push([p, q, lift(q), lift(p)]);
+    });
+  }
+  return polygons([...under.map((f) => [...f].reverse()), ...under.map((f) => f.map(lift)), ...rim]);
+}
+
+/** A direction as angles, with Z up. */
+const angles = (v: THREE.Vector3) => new THREE.Spherical().setFromVector3(new THREE.Vector3(v.x, v.z, -v.y));
+
+export class HouseView {
+  onSelect: (id: string | null) => void = () => {};
+  onPointer: (x: number, y: number) => void = () => {};
+
+  private renderer = new THREE.WebGLRenderer({ antialias: true });
+  private scene = new THREE.Scene();
+  private persp = new THREE.PerspectiveCamera(40, 1, 0.1, 500);
+  private ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 500);
+  private orbit: OrbitControls;
+  private pan: OrbitControls;
+  private groups: Record<Part, THREE.Group> = { walls: new THREE.Group(), roof: new THREE.Group(), slab: new THREE.Group(), grid: new THREE.Group() };
+  private shown: Record<Part, boolean> = { walls: true, roof: true, slab: true, grid: true };
+  private tab: Tab = '3d';
+  private selected: string | null = null;
+  private house: House | null = null;
+  private section: Section | null = null;
+  private cut = new THREE.Group();
+  private turning = 0;
+  private cube = new ViewCube({ pick: (from) => this.look(from), turn: (dx, dy) => this.turn(dx, dy), home: () => this.home() });
+
+  constructor(private host: HTMLElement) {
+    const canvas = this.renderer.domElement;
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    host.prepend(canvas);
+    host.append(this.cube.el);
+    this.scene.background = new THREE.Color(0xf4f6f7);
+    const sun = new THREE.DirectionalLight(0xffffff, 2.2);
+    sun.position.set(-6, -12, 14);
+    this.scene.add(new THREE.HemisphereLight(0xffffff, 0x9aa4ab, 1.7), sun, ...Object.values(this.groups), this.cut);
+    this.renderer.localClippingEnabled = true;
+    const grid = new THREE.GridHelper(60, 60, 0xaab4bb, 0xd9dfe3);
+    grid.rotation.x = Math.PI / 2;
+    grid.position.z = -SLAB_THICKNESS * MM - 0.005;
+    this.groups.grid.add(grid);
+
+    this.persp.up.set(0, 0, 1);
+    this.orbit = this.controls(this.persp);
+    this.pan = this.controls(this.ortho);
+    this.pan.enableRotate = false;
+    this.pan.enabled = false;
+
+    let down: [number, number] = [0, 0];
+    canvas.addEventListener('pointerdown', (e) => {
+      this.stop();
+      down = [e.clientX, e.clientY];
+    });
+    canvas.addEventListener('wheel', () => this.stop(), { capture: true, passive: true });
+    canvas.addEventListener('pointerup', (e) => {
+      if (e.button === 0 && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 5) this.onSelect(this.pick(e));
+    });
+    canvas.addEventListener('pointermove', (e) => {
+      const p = this.ray(e).ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), 0), new THREE.Vector3());
+      if (p) this.onPointer(Math.round(p.x / MM), Math.round(p.y / MM));
+    });
+
+    new ResizeObserver(() => this.resize()).observe(host);
+    this.resize();
+    this.look(HOME, false);
+    this.fitPlan();
+  }
+
+  /** Show a house, or an empty drawing area. */
+  setHouse(h: House | null) {
+    this.house = h;
+    this.selected = null;
+    for (const part of ['walls', 'roof', 'slab'] as const) {
+      this.groups[part].traverse((o) => { if (o instanceof THREE.Mesh || o instanceof THREE.LineSegments) o.geometry.dispose(); });
+      this.groups[part].clear();
+    }
+    if (h) this.build(h);
+    this.look(HOME, false);
+    this.fitPlan();
+    this.paint();
+  }
+
+  private build(h: House) {
+    for (const w of walls(h)) {
+      const g = new THREE.ExtrudeGeometry(new THREE.Shape(w.outline.map(([s, z]) => new THREE.Vector2(s * MM, z * MM))), { depth: h.wallThickness * MM, bevelEnabled: false });
+      const along = new THREE.Vector3(w.b[0] - w.a[0], w.b[1] - w.a[1], 0).normalize();
+      // the outline is drawn on the outside face and pushed inwards
+      const out = new THREE.Vector3().crossVectors(along, new THREE.Vector3(0, 0, 1));
+      g.applyMatrix4(new THREE.Matrix4().makeBasis(along, new THREE.Vector3(0, 0, 1), out));
+      g.translate(w.a[0] * MM + w.inward[0] * h.wallThickness * MM, w.a[1] * MM + w.inward[1] * h.wallThickness * MM, 0);
+      this.add('walls', w.id, g, materials.wall);
+    }
+    this.add('roof', 'Roof', roofGeometry(h), materials.roof);
+    const slab = new THREE.BoxGeometry(h.length * MM, h.width * MM, SLAB_THICKNESS * MM);
+    slab.translate((h.length * MM) / 2, (h.width * MM) / 2, (-SLAB_THICKNESS * MM) / 2);
+    this.add('slab', 'Slab', slab, materials.slab);
+  }
+
+  select(id: string | null) {
+    this.selected = id;
+    this.paint();
+  }
+
+  show(part: Part, on: boolean) {
+    this.shown[part] = on;
+    this.paint();
+  }
+
+  /** Walls as glass, to see into the house. */
+  seeThrough(on: boolean) {
+    Object.assign(materials.wall, { transparent: on, opacity: on ? 0.25 : 1, depthWrite: !on, needsUpdate: true });
+    this.draw();
+  }
+
+  /** Cut the house, or null for the whole house. It applies to the 3D view only. */
+  setSection(s: Section | null) {
+    this.section = s;
+    this.paint();
+  }
+
+  setTab(tab: Tab) {
+    this.stop();
+    this.tab = tab;
+    this.cube.el.hidden = tab === 'plan';
+    this.orbit.enabled = tab === '3d';
+    this.pan.enabled = tab === 'plan';
+    this.paint();
+  }
+
+  /** Look at the whole house from a direction. The camera swings round to it unless told not to. */
+  look(from: THREE.Vector3, swing = true) {
+    this.stop();
+    const { centre, radius } = this.bounds();
+    const half = THREE.MathUtils.degToRad(this.persp.fov / 2);
+    const narrow = Math.min(half, Math.atan(Math.tan(half) * this.persp.aspect));
+    const start = this.place();
+    const startAt = this.orbit.target.clone();
+    const end = angles(from);
+    // straight up or down has no left or right of its own: keep north at the top of the screen
+    if (!from.x && !from.y) end.theta = angles(new THREE.Vector3(0, -1, 0)).theta;
+    end.radius = (radius / Math.sin(narrow)) * 0.92;
+    // the short way round
+    const round = THREE.MathUtils.euclideanModulo(end.theta - start.theta + Math.PI, 2 * Math.PI) - Math.PI;
+    const step = (k: number) => {
+      const mix = (a: number, b: number) => a + (b - a) * k;
+      this.orbit.target.lerpVectors(startAt, centre, k);
+      this.put(new THREE.Spherical(mix(start.radius, end.radius), mix(start.phi, end.phi), start.theta + round * k));
+    };
+    if (!swing || matchMedia('(prefers-reduced-motion: reduce)').matches) return step(1);
+    const t0 = performance.now();
+    const frame = (t: number) => {
+      const k = Math.min(1, Math.max(0, (t - t0) / TURN_MS));
+      this.turning = k < 1 ? requestAnimationFrame(frame) : 0;
+      step(k * (2 - k));
+    };
+    this.turning = requestAnimationFrame(frame);
+  }
+
+  /** Back to the starting view. */
+  home() {
+    this.look(HOME);
+  }
+
+  /** Zoom to the whole house, keeping the direction it is seen from. */
+  fit() {
+    if (this.tab === 'plan') this.fitPlan();
+    else this.look(this.persp.position.clone().sub(this.orbit.target), false);
+  }
+
+  /** Turn the house by a drag on the cube. */
+  private turn(dx: number, dy: number) {
+    this.stop();
+    const s = this.place();
+    s.theta -= dx * 0.012;
+    s.phi -= dy * 0.012;
+    this.put(s);
+  }
+
+  private stop() {
+    cancelAnimationFrame(this.turning);
+    this.turning = 0;
+  }
+
+  /** Where the 3D camera is, as angles about the point it looks at. */
+  private place = () => angles(this.persp.position.clone().sub(this.orbit.target));
+
+  private put(s: THREE.Spherical) {
+    s.makeSafe();
+    // Spherical measures from Y up; here Z is up
+    const v = new THREE.Vector3().setFromSpherical(s);
+    this.persp.position.copy(this.orbit.target).add(new THREE.Vector3(v.x, -v.z, v.y));
+    this.orbit.update();
+    this.draw();
+  }
+
+  private fitPlan() {
+    const { length, width } = this.house ?? { length: 12000, width: 8000 };
+    const [cx, cy] = [(length * MM) / 2, (width * MM) / 2];
+    this.ortho.position.set(cx, cy, 100);
+    this.pan.target.set(cx, cy, 0);
+    this.ortho.zoom = Math.min((this.ortho.right - this.ortho.left) / (length * MM + 3), (this.ortho.top - this.ortho.bottom) / (width * MM + 3));
+    this.ortho.updateProjectionMatrix();
+    this.pan.update();
+    this.draw();
+  }
+
+  private bounds() {
+    if (!this.house) return { centre: new THREE.Vector3(6, 4, 0), radius: 8 };
+    const box = new THREE.Box3().setFromObject(this.groups.walls).union(new THREE.Box3().setFromObject(this.groups.roof));
+    const s = box.getBoundingSphere(new THREE.Sphere());
+    return { centre: s.center, radius: s.radius };
+  }
+
+  private controls(camera: THREE.Camera) {
+    const c = new OrbitControls(camera, this.renderer.domElement);
+    // wheel drag pans (with Shift it orbits), right drag orbits, the left button is kept for picking
+    c.mouseButtons = { LEFT: null, MIDDLE: THREE.MOUSE.PAN, RIGHT: camera === this.ortho ? THREE.MOUSE.PAN : THREE.MOUSE.ROTATE };
+    c.zoomToCursor = true;
+    c.minDistance = 1;
+    c.maxDistance = 200;
+    c.addEventListener('change', () => this.draw());
+    return c;
+  }
+
+  private add(part: Part, id: string, geometry: THREE.BufferGeometry, base: THREE.Material) {
+    const mesh = new THREE.Mesh(geometry, base);
+    mesh.userData = { id, base };
+    this.groups[part].add(mesh, new THREE.LineSegments(new THREE.EdgesGeometry(geometry, 5), edgeMaterial));
+  }
+
+  private paint() {
+    for (const [part, g] of Object.entries(this.groups) as [Part, THREE.Group][]) {
+      // the floor plan looks down on the walls, so the roof is left off it
+      g.visible = this.shown[part] && !(part === 'roof' && this.tab === 'plan');
+      for (const o of g.children) if (o instanceof THREE.Mesh) o.material = o.userData.id === this.selected ? materials.selected : this.tab === 'plan' && part === 'walls' ? materials.planWall : this.tab === 'plan' && part === 'slab' ? materials.planSlab : o.userData.base;
+    }
+    this.paintCut();
+    this.draw();
+  }
+
+  private paintCut() {
+    for (const o of this.cut.children) (o as THREE.Mesh).geometry.dispose();
+    this.cut.clear();
+    const s = this.tab === '3d' ? this.section : null;
+    const planes = s ? [clipPlane(s)] : [];
+    for (const m of [materials.wall, materials.roof, materials.slab, materials.selected, edgeMaterial]) m.clippingPlanes = planes;
+    if (!s) return;
+    for (const g of [this.groups.walls, this.groups.roof, this.groups.slab]) {
+      if (!g.visible) continue;
+      for (const o of g.children) {
+        if (!(o instanceof THREE.Mesh)) continue;
+        const { faces, edges } = cutFaces(o.geometry, s);
+        for (const f of faces) this.cut.add(new THREE.Mesh(f, cutMaterial));
+        for (const e of edges) this.cut.add(new THREE.LineLoop(e, cutEdgeMaterial));
+      }
+    }
+  }
+
+  private ray(e: PointerEvent) {
+    const r = this.renderer.domElement.getBoundingClientRect();
+    const caster = new THREE.Raycaster();
+    caster.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, 1 - ((e.clientY - r.top) / r.height) * 2), this.camera());
+    return caster;
+  }
+
+  private pick(e: PointerEvent): string | null {
+    const meshes = [this.groups.walls, this.groups.roof].filter((g) => g.visible).flatMap((g) => g.children.filter((o) => o instanceof THREE.Mesh));
+    // not the part that is cut away
+    const plane = this.section && this.tab === '3d' ? clipPlane(this.section) : null;
+    return this.ray(e).intersectObjects(meshes, false).find((h) => !plane || plane.distanceToPoint(h.point) >= 0)?.object.userData.id ?? null;
+  }
+
+  private camera = () => (this.tab === '3d' ? this.persp : this.ortho);
+
+  private resize() {
+    const { clientWidth: w, clientHeight: h } = this.host;
+    if (!w || !h) return;
+    this.renderer.setSize(w, h);
+    this.persp.aspect = w / h;
+    this.persp.updateProjectionMatrix();
+    Object.assign(this.ortho, { left: -w / 200, right: w / 200, top: h / 200, bottom: -h / 200 });
+    this.ortho.updateProjectionMatrix();
+    this.draw();
+  }
+
+  private draw() {
+    this.renderer.render(this.scene, this.camera());
+    if (this.tab === '3d') this.cube.follow(this.persp);
+  }
+}

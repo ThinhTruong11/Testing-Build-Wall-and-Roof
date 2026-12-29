@@ -1,0 +1,11 @@
+node_modules/
+dist/
+*.log
+.claude/settings.local.json
+
+# client drawings never go in the repository
+*.dwg
+*.dxf
+*.pdf
+*.rvt
+*.ifc
