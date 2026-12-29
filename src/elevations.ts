@@ -20,6 +20,8 @@ export interface Outer {
   width: number;
 }
 export interface Seen { elevation: string; head: number | null; height: number; off: number }
+/** An elevation matched to a side of the house: how far right it has a point = the point's place along the side + shift. */
+export interface Placed { name: string; out: P2; shift: number; floor: number; segments: Segment[] }
 interface Box { x: number; width: number; top: number; bottom: number; names: string[] }
 
 /** Upright rectangles: a level line with a line down from each end. A door may have no line at the floor. */
@@ -79,7 +81,7 @@ function floorLine(segments: Segment[], texts: Text[], unit: number): number | n
 const fitsIn = (b: Box, o: Outer, more = 0) => b.width - o.width <= OFF + more && o.width - b.width <= FRAME_ROOM + more;
 
 /** What the elevations show of each opening, by its place in the list. */
-export function lookAtElevations(d: Drawing, outer: Outer[], unit: number, notes: string[]): Map<number, Seen> {
+export function lookAtElevations(d: Drawing, outer: Outer[], unit: number, notes: string[], placed: Placed[] = []): Map<number, Seen> {
   const seen = new Map<number, Seen>();
   const notPlaced: string[] = [];
   const noFloor: string[] = [];
@@ -122,6 +124,7 @@ export function lookAtElevations(d: Drawing, outer: Outer[], unit: number, notes
     const doors = matched.filter((m) => outer[m.i].door).map((m) => m.box.bottom);
     const floor = floorLine(e.segments, e.texts, unit) ?? (doors.length ? Math.min(...doors) : null);
     if (floor === null) noFloor.push(e.name);
+    else placed.push({ name: e.name, out: outer[best.side[0]].out, shift: best.shift, floor, segments: e.segments });
     for (const { i, box, off } of matched) {
       if (!seen.has(i)) seen.set(i, { elevation: e.name, head: floor === null ? null : Math.round(box.top - floor), height: Math.round(box.top - box.bottom), off: Math.round(off) });
     }

@@ -86,19 +86,51 @@ export interface Wall {
   layers: { material: Material; thickness: number }[];
   /** the layers as built: one with a door in it is in two parts */
   leaves: Leaf[];
+  /** the way outdoors from an outside wall; null for other walls */
+  out: P2 | null;
   /** a short piece standing alone, which may be a stray line */
   check: boolean;
 }
 
-export interface Roof {
-  shape: RoofShape;
+/** One flat sloping part of a roof. */
+export interface RoofFace {
+  id: string;
+  /** seen from above, anticlockwise */
+  plan: P2[];
+  /** degrees */
   pitch: number;
-  eaves: number;
-  /** m2 on the slope */
-  area: number;
-  /** the underside: flat polygons, anticlockwise seen from above */
-  faces: P3[][];
+  /** what the pitch was read from; assumed when the drawing does not give it */
+  from: string;
+  assumed: boolean;
+  /** the way water runs off it */
+  down: P2;
+  /** no arrow on the drawing: taken to fall to the outside */
+  downAssumed: boolean;
+  /** the underside, corner by corner as in plan */
+  under: P3[];
 }
+
+/** A line where two faces meet, by their places in the list. */
+export interface Joint { a: number; b: number; from: P2; to: P2 }
+
+export interface Roof {
+  thickness: number;
+  faces: RoofFace[];
+  /** null for the sample house, whose roof cannot be changed */
+  joints: Joint[] | null;
+  /** faces joined to each other are one roof: the roof each face is part of */
+  part: number[];
+  /** points of the roof surface whose height an elevation gives */
+  known: { face: number; at: P2; z: number }[];
+  /** points on the walls that the roof must clear */
+  walls: P2[];
+}
+
+/** Area on the slope, m2. */
+export const slopeArea = (f: RoofFace) => Math.abs(f.plan.reduce((sum, [x, y], i) => {
+  const [p, q] = f.plan[(i + 1) % f.plan.length];
+  return sum + x * q - p * y;
+}, 0)) / 2e6 / Math.cos((f.pitch * Math.PI) / 180);
 
 export interface House {
   length: number;
@@ -150,7 +182,7 @@ function sampleWalls(h: Sizes): Wall[] {
     });
     return {
       id, kind: 'Sample wall', from: null, length: Math.hypot(b[0] - a[0], b[1] - a[1]), thickness: t,
-      top: Math.max(...stations.map((s) => s.top)), layers: [{ material: 'plain', thickness: t }], leaves: [{ material: 'plain', thickness: t, base: 0, stations }], check: false,
+      top: Math.max(...stations.map((s) => s.top)), layers: [{ material: 'plain', thickness: t }], leaves: [{ material: 'plain', thickness: t, base: 0, stations }], out: null, check: false,
     };
   };
   return [
@@ -187,10 +219,19 @@ function roofFaces(h: Sizes): P3[][] {
 export function sampleHouse(roof: RoofShape = 'gable'): House {
   const h: Sizes = { length: 12000, width: 8000, wallHeight: 2700, wallThickness: 250, roof, pitch: 22.5, eaves: 450 };
   const faces = roofFaces(h);
-  const area = ((h.length + 2 * h.eaves) * (h.width + 2 * h.eaves) * Math.hypot(1, slope(h))) / 1e6;
   return {
     length: h.length, width: h.width, walls: sampleWalls(h), openings: null, slab: true,
-    roof: { shape: h.roof, pitch: h.pitch, eaves: h.eaves, area, faces },
+    roof: {
+      thickness: ROOF_THICKNESS, joints: null, part: faces.map(() => 0), known: [], walls: [],
+      faces: faces.map((under, i): RoofFace => {
+        // the way down, from the heights of three corners
+        const [a, b, c] = under;
+        const [u, v] = [[b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]];
+        const fall = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2]];
+        const long = Math.hypot(fall[0], fall[1]) || 1;
+        return { id: `Roof ${i + 1}`, plan: under.map(([x, y]): P2 => [x, y]), pitch: h.roof === 'flat' ? 0 : h.pitch, from: 'Made up', assumed: false, down: [fall[0] / long, fall[1] / long], downAssumed: false, under };
+      }),
+    },
     wallHeight: h.wallHeight, heightAssumed: false, notes: [],
     top: Math.max(...faces.flat().map((p) => p[2])) + ROOF_THICKNESS,
   };

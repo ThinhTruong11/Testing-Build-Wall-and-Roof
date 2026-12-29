@@ -9,9 +9,11 @@
 // 5. The gaps are told apart (openings.ts), and the wall under and over each door and window is built.
 import type { Drawing, Hatch, Segment } from './dxf.ts';
 import { wallAround, type House, type Leaf, type Material, type Opening, type P2, type Side, type Station, type Wall } from './house.ts';
+import type { Placed } from './elevations.ts';
 import { isWallLayer, layerName, type LayerChoice } from './layers.ts';
 import { wallHeight } from './levels.ts';
 import { findOpenings, type Place, type Strip } from './openings.ts';
+import { readRoof, roofTop } from './roof.ts';
 
 const MIN_WALL = 65;
 const MAX_WALL = 400;
@@ -691,7 +693,8 @@ export function readWalls(d: Drawing, choice: LayerChoice): House | null {
     places.push(place);
   }
   const facing = (i: number): P2 | null => (built[i].side ? [built[i].w.dir.n[0] * built[i].side, built[i].w.dir.n[1] * built[i].side] : null);
-  const decided = findOpenings(d, order.map((w) => strip(w)), places, facing, local, unit, height, notes);
+  const views: Placed[] = [];
+  const decided = findOpenings(d, order.map((w) => strip(w)), places, facing, local, unit, height, notes, views);
   const at = ({ place: p }: { place: Place }) => spot(order[p.wall].dir, (p.t0 + p.t1) / 2, (p.lo + p.hi) / 2);
   decided.sort((a, b) => Math.round((at(a)[1] - at(b)[1]) / 100) || at(a)[0] - at(b)[0]);
   /** What is next to an opening on one side of it. The wall ends are added once the walls are built. */
@@ -762,6 +765,7 @@ export function readWalls(d: Drawing, choice: LayerChoice): House | null {
     id: `Wall ${i + 1}`, kind, from, thickness: w.hi - w.lo, top: height,
     length: longest(w.skins.map((s) => toLeaf(w, s, endOf(w, s, 0), endOf(w, s, 1), 0, height))),
     layers: w.skins.map((s) => ({ material: s.material, thickness: s.hi - s.lo })),
+    out: facing(i),
     leaves: w.skins.flatMap((s) => layerParts(w, s, cutsIn(w), height)),
     check: length(w) < SHORT && !w.joined[0] && !w.joined[1] && !inLine(w),
   }));
@@ -784,8 +788,15 @@ export function readWalls(d: Drawing, choice: LayerChoice): House | null {
   const alone = dirs.flatMap((dir) => dir.lines.filter((l) => l.t1 - l.t0 > STICKS_OUT && !found.some((w) => w.dir === dir && l.c >= w.lo - TOL && l.c <= w.hi + TOL && l.t0 < w.t1 && l.t1 > w.t0))).length;
   if (alone) notes.push(`${plural(alone, 'long line has', 'long lines have')} no second line beside ${alone === 1 ? 'it' : 'them'}, so no wall is built there.`);
 
+  // points along both faces of every wall and opening, for the roof to clear
+  const under = [...walls.flatMap((w) => w.leaves), ...openings.flatMap((o) => o.solid)].flatMap(({ stations: [a, b] }) => [[a.p, b.p], [a.q, b.q]].flatMap(([m, n]) => {
+    const steps = Math.max(1, Math.ceil(Math.hypot(n[0] - m[0], n[1] - m[1]) / 500));
+    return Array.from({ length: steps + 1 }, (_, i): P2 => [m[0] + ((n[0] - m[0]) * i) / steps, m[1] + ((n[1] - m[1]) * i) / steps]);
+  }));
+  const roof = readRoof(d, local, unit, under, height, views, notes);
+
   return {
-    length: size[0], width: size[1], walls, openings, roof: null, slab: false,
-    wallHeight: height, heightAssumed: read === null, top: height, notes,
+    length: size[0], width: size[1], walls, openings, roof, slab: false,
+    wallHeight: height, heightAssumed: read === null, top: roof ? roofTop(roof) : height, notes,
   };
 }

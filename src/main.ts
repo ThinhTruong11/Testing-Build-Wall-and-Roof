@@ -3,11 +3,14 @@ import { Vector3 } from 'three';
 import './style.css';
 import { commandLine, CommandError, type Command } from './command';
 import { DrawingError, readDxf, type Drawing } from './dxf';
-import { sampleHouse, type House, type Opening, type OpeningKind } from './house';
+import { sampleHouse, slopeArea, type House, type Opening, type OpeningKind, type P2, type RoofFace, type Wall } from './house';
 import { lineLayers, wallLayers, type LayerChoice } from './layers';
 import { moveOpening, reach, toCorner } from './move';
 import { DOOR_HEAD, WINDOW_HEAD, WINDOW_SILL } from './openings';
+import { MAX_PITCH, OFF, roofTop, settle } from './roof';
+import { loadPitches, matchPitches, savePitches, toSave, type SavedPitch } from './saved';
 import type { Section, SectionPlane } from './section';
+import { parapets } from './parapet';
 import { HouseView, type Part, type Tab } from './view';
 import { readWalls } from './walls';
 
@@ -96,17 +99,108 @@ function setSize(o: Opening, field: 'height' | 'sill' | 'head', value: number) {
   setOpening(o, { sill, head, assumed: o.assumed && o.kind === 'window' && field === 'height' && head === o.head }, message);
 }
 
+function field(name: string, control: HTMLElement, unit = '') {
+  const [dt, dd] = [document.createElement('dt'), document.createElement('dd')];
+  const label = document.createElement('label');
+  label.htmlFor = control.id;
+  label.textContent = name;
+  dt.append(label);
+  dd.append(control, unit);
+  return [dt, dd];
+}
+
+// ---- changing the pitch of the roof by hand
+type DrawnFace = Pick<RoofFace, 'pitch' | 'from' | 'assumed'>;
+/** changed roof faces, as they were read from the drawing */
+const drawnFaces = new Map<RoofFace, DrawnFace>();
+/** a new pitch goes on every face of this roof at the same pitch, or on the one picked */
+let wholeRoof = true;
+
+/** the file that is open, and the pitches saved for it that fit no face of this roof */
+let openFile = '';
+let noFace: SavedPitch[] = [];
+
+function keepPitches(): boolean {
+  return savePitches(localStorage, openFile, [...noFace, ...[...drawnFaces].map(([f, was]) => toSave(f, was.pitch))]);
+}
+
+function changePitch(f: RoofFace, pitch: number) {
+  if (!drawnFaces.has(f)) drawnFaces.set(f, { pitch: f.pitch, from: f.from, assumed: f.assumed });
+  Object.assign(f, { pitch, from: 'Changed by you', assumed: false });
+}
+
+/** Puts back the pitches changed the last time this file was open, and says so. */
+function lastPitches(h: House, file: string): string[] {
+  openFile = file;
+  noFace = [];
+  if (!h.roof?.joints) return [];
+  const found = matchPitches(h.roof.faces, loadPitches(localStorage, file));
+  noFace = found.noFace;
+  for (const { face, pitch } of found.use) changePitch(face, pitch);
+  const count = (n: number) => `${n} roof ${n === 1 ? 'face' : 'faces'}`;
+  const notes: string[] = [];
+  if (found.use.length) {
+    const gap = settle(h.roof, h.wallHeight);
+    h.top = roofTop(h.roof);
+    notes.push(`${count(found.use.length)} opened with the pitch you changed last time.`);
+    if (gap > OFF) notes.push(`With that pitch some roof faces do not meet along the line between them, by up to ${mm(gap)}.`);
+  }
+  if (found.redrawn) notes.push(`The drawing now gives another pitch on ${count(found.redrawn)} you had changed: the drawing is used.`);
+  if (noFace.length) notes.push(`A pitch you changed before on ${count(noFace.length)} is not used: the roof on this drawing is different there.`);
+  return notes;
+}
+
+/** The faces a change goes on. */
+function facesWith(f: RoofFace): RoofFace[] {
+  const { faces, part } = house!.roof!;
+  return wholeRoof ? faces.filter((g, i) => g === f || (part[i] === part[faces.indexOf(f)] && Math.abs(g.pitch - f.pitch) < 0.05)) : [f];
+}
+
+/** Sets the heights of the roof again after a change, and draws it. */
+function roofChanged(message = '') {
+  const roof = house!.roof!;
+  const gap = settle(roof, house!.wallHeight);
+  house!.top = roofTop(roof);
+  view.rebuild(house);
+  renderFound();
+  renderSection();
+  const kept = keepPitches() ? '' : 'This browser does not let the change be saved, so it is lost when the file is closed.';
+  renderSelected([message, kept, gap > OFF ? `Some roof faces no longer meet along the line between them, by up to ${mm(gap)}.` : ''].filter(Boolean).join(' '));
+}
+
+function setPitch(f: RoofFace, value: number) {
+  if (Number.isNaN(value)) return renderSelected('Type a pitch in degrees.');
+  const pitch = Math.min(MAX_PITCH, Math.max(0, value));
+  for (const g of facesWith(f)) changePitch(g, pitch);
+  roofChanged(pitch === value ? '' : `The pitch can be 0 to ${MAX_PITCH} degrees, so ${pitch} is used.`);
+}
+
+/** The side of the house a direction points to. */
+function sideOf([x, y]: P2): string {
+  const names = [y < -0.38 ? 'front' : y > 0.38 ? 'back' : '', x < -0.38 ? 'left' : x > 0.38 ? 'right' : ''];
+  return capital(names.filter(Boolean).join(' '));
+}
+
+function roofForm(f: RoofFace): HTMLElement[] {
+  const facts = rows([
+    ['Falls to', f.pitch ? `${sideOf(f.down)}${f.downAssumed ? ' (assumed)' : ''}` : 'Level'],
+    ['Area on the slope', `${slopeArea(f).toFixed(1)} m\u00b2`],
+    ['Pitch read from', f.from],
+  ]);
+  if (!house!.roof!.joints) return [...rows([['Pitch', `${f.pitch}\u00b0`]]), ...facts];
+  const pitch = document.createElement('input');
+  Object.assign(pitch, { id: 'roof-pitch', type: 'number', min: '0', max: String(MAX_PITCH), step: '0.5', value: String(f.pitch) });
+  pitch.addEventListener('change', () => setTimeout(() => setPitch(f, pitch.valueAsNumber)));
+  const which = document.createElement('select');
+  which.id = 'roof-which';
+  which.append(new Option('Whole roof', 'all', false, wholeRoof), new Option('This face', 'one', false, !wholeRoof));
+  which.title = 'Whole roof: every face joined to this one that has the same pitch';
+  which.addEventListener('change', () => (wholeRoof = which.value === 'all'));
+  return [...field(`Pitch${f.assumed ? ' (assumed)' : ''}`, pitch, '\u00b0'), ...field('Change', which), ...facts];
+}
+
 function openingForm(o: Opening): HTMLElement[] {
   const guess = o.assumed ? ' (assumed)' : '';
-  const field = (name: string, control: HTMLElement, unit = '') => {
-    const [dt, dd] = [document.createElement('dt'), document.createElement('dd')];
-    const label = document.createElement('label');
-    label.htmlFor = control.id;
-    label.textContent = name;
-    dt.append(label);
-    dd.append(control, unit);
-    return [dt, dd];
-  };
   const kind = document.createElement('select');
   kind.id = 'opening-kind';
   kind.append(...KINDS.map((k) => new Option(k === 'gap' ? 'Open gap' : capital(k), k, false, k === o.kind)));
@@ -148,31 +242,37 @@ function drawSelected(message: string) {
   const title = document.createElement('h2');
   const wall = house?.walls.find((w) => w.id === selected);
   const opening = house?.openings?.find((o) => o.id === selected);
+  const face = house?.roof?.faces.find((f) => f.id === selected);
+  const parapet = house && parapets(house).find((p) => p.id === selected);
   const was = opening && drawn.get(opening);
   const called = was && was.kind !== opening.kind ? `${opening.id}, now ${opening.kind === 'gap' ? 'an open gap' : `a ${opening.kind}`}` : selected;
   title.textContent = selected ? `Selected: ${called}` : 'Selected';
   const body = document.createElement(selected ? 'dl' : 'p');
+  const layersOf = (w: Wall) => w.layers.map((l) => `${capital(l.material)} ${Math.round(l.thickness)}`).join(', ');
   if (wall) {
-    const layers = wall.layers.map((l) => `${capital(l.material)} ${Math.round(l.thickness)}`).join(', ');
     body.append(...rows([
       ['Type', wall.kind],
       ['Length', mm(wall.length)],
       ['Thickness', mm(wall.thickness)],
       ['Height', mm(wall.top)],
-      ...(wall.layers.length > 1 ? [['Layers, outside in', layers] as [string, string]] : []),
+      ...(wall.layers.length > 1 ? [['Layers, outside in', layersOf(wall)] as [string, string]] : []),
       ...(wall.from ? [['Type read from', wall.from === 'hatch' ? 'Brick hatch' : 'Thickness'] as [string, string]] : []),
+    ]));
+  } else if (parapet) {
+    body.append(...rows([
+      ['Type', 'Parapet wall'],
+      ['Length', mm(parapet.length)],
+      ['Thickness', mm(parapet.wall.thickness)],
+      ['Height above the wall', mm(parapet.height)],
+      ['Layers, outside in', layersOf(parapet.wall)],
     ]));
   } else if (opening) {
     body.append(...openingForm(opening));
-  } else if (house?.roof && selected) {
-    body.append(...rows([
-      ['Shape', capital(house.roof.shape)],
-      ['Pitch', `${house.roof.pitch} deg`],
-      ['Area on the slope', `${house.roof.area.toFixed(1)} m\u00b2`],
-    ]));
+  } else if (face) {
+    body.append(...roofForm(face));
   } else {
     body.className = 'note';
-    body.textContent = house ? (house.roof ? 'Click a wall or the roof.' : 'Click a wall, door or window.') : 'Nothing to select yet.';
+    body.textContent = house ? `Click a wall${house.openings ? ', door, window' : ''}${house.roof ? ' or the roof' : ''}.` : 'Nothing to select yet.';
   }
   $('selected').replaceChildren(title, body);
   const far = opening ? toCorner(opening, corner) : null;
@@ -181,20 +281,27 @@ function drawSelected(message: string) {
     const [x, y] = opening.sides[corner].face;
     const at = (by: number): [number, number] => [x + u[0] * by, y + u[1] * by];
     view.measure([at(shift), at(shift + (corner ? far : -far))]);
-  } else view.measure(null);
-  if (!opening) return;
+  } else if (face?.pitch) view.fall(face, house!.roof!.thickness);
+  else view.measure(null);
+  if (!opening && !face) return;
   if (message) {
     const p = document.createElement('p');
     p.className = 'note problem';
     p.textContent = message;
     $('selected').append(p);
   }
-  const before = drawn.get(opening);
-  if (!before) return;
+  const before = opening && drawn.get(opening);
+  const changed = face ? facesWith(face).filter((f) => drawnFaces.has(f)) : [];
+  if (!before && !changed.length) return;
   const undo = document.createElement('button');
   undo.className = 'open';
   undo.textContent = 'Back to the drawing';
   undo.addEventListener('click', () => {
+    for (const f of changed) {
+      Object.assign(f, drawnFaces.get(f));
+      drawnFaces.delete(f);
+    }
+    if (!opening || !before) return roofChanged();
     setOpening(opening, before);
     const back = Math.abs(opening.shift - before.shift) < 0.5;
     if (back) drawn.delete(opening);
@@ -212,14 +319,22 @@ function setName(name: string) {
 nameBox.addEventListener('change', () => setName(nameBox.value.trim() || 'Untitled house'));
 nameBox.addEventListener('keydown', (e) => { if (e.key === 'Enter') nameBox.blur(); });
 
+function pitches(faces: RoofFace[]): string {
+  const all = [...new Set(faces.map((f) => f.pitch))].sort((a, b) => b - a);
+  const shown = all.length > 3 ? `${all.at(-1)}\u00b0 to ${all[0]}\u00b0` : all.map((p) => `${p}\u00b0`).join(', ');
+  return shown + (faces.some((f) => f.assumed) ? ' (assumed)' : '');
+}
+
 function renderFound() {
   const h = house;
+  const closed = h ? parapets(h).length : 0;
   $('found').replaceChildren(...rows([
     ['Walls', h ? String(h.walls.length) : '-'],
     ...(h?.openings ? ([['Windows', 'window'], ['Doors', 'door'], ['Doorways', 'doorway'], ['Open gaps', 'gap']] as const).map(([name, kind]): [string, string] => [name, String(h.openings!.filter((o) => o.kind === kind).length)]) : []),
+    ...(closed ? [['Parapet walls', String(closed)] as [string, string]] : []),
     ['Wall height', h ? mm(h.wallHeight) + (h.heightAssumed ? ' (assumed)' : '') : '-'],
     ['Overall size', h ? `${Math.round(h.length).toLocaleString('en-AU')} x ${mm(h.width)}` : '-'],
-    ...(h?.roof ? [['Roof', capital(h.roof.shape)], ['Roof pitch', `${h.roof.pitch} deg`], ['Eaves', mm(h.roof.eaves)], ['Top of roof', mm(h.top)]] as [string, string][] : []),
+    ...(h?.roof ? [['Roof faces', String(h.roof.faces.length)], ['Roof pitch', pitches(h.roof.faces)], ['Top of roof', mm(h.top)]] as [string, string][] : []),
   ]));
 }
 
@@ -228,8 +343,11 @@ function show(h: House | null, name: string, source: string, title = '', text = 
   house = h;
   selected = null;
   drawn.clear();
+  drawnFaces.clear();
+  wholeRoof = true;
   distances = {};
   asking = null;
+  const last = h ? lastPitches(h, source) : [];
   setName(name);
   view.setHouse(h);
   $('source').textContent = source;
@@ -238,7 +356,7 @@ function show(h: House | null, name: string, source: string, title = '', text = 
   $('empty-text').textContent = text;
   $('layer-form').hidden = true;
   renderFound();
-  $('notes').replaceChildren(...(h?.notes ?? []).map((note) => {
+  $('notes').replaceChildren(...[...last, ...(h?.notes ?? [])].map((note) => {
     const li = document.createElement('li');
     li.textContent = note;
     return li;
@@ -452,7 +570,7 @@ commandLine($('viewport'), [
   from('RIGHT', ['ri'], 1, 0, 0),
   tick('[data-show=roof]', 'ROOF', ['r'], 'Show or hide the roof'),
   tick('[data-show=walls]', 'WALLS', ['w'], 'Show or hide the walls'),
-  tick('#see-through', 'GLASS', ['g'], 'See-through walls on or off'),
+  tick('#see-through', 'GLASS', ['g'], 'See-through wall and roof'),
   tick('[data-show=slab]', 'SLAB', ['s'], 'Show or hide the slab'),
   { name: 'SECTION', short: ['se'], about: 'Cut: H, F or S, then mm', run: sectionCommand },
   plain('SWAP', ['sw'], 'Swap the side kept', () => {

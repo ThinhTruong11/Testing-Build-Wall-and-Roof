@@ -1,6 +1,6 @@
 // Tells doors, windows and doorways apart and finds their sizes: section 7 of docs/quy-tac-tuong.md.
 import type { Drawing, Insert, Text } from './dxf.ts';
-import { FRAME_ROOM, lookAtElevations } from './elevations.ts';
+import { FRAME_ROOM, lookAtElevations, type Placed } from './elevations.ts';
 import type { OpeningKind, P2 } from './house.ts';
 import { layerName } from './layers.ts';
 import { openingName, readSchedules, size } from './schedule.ts';
@@ -149,7 +149,7 @@ const clash = (a: Strip, b: Strip) => {
   });
 };
 
-export function findOpenings(d: Drawing, walls: Strip[], places: Place[], facing: (wall: number) => P2 | null, local: (p: P2) => P2, unit: number, wallHeight: number, notes: string[]): Decided[] {
+export function findOpenings(d: Drawing, walls: Strip[], places: Place[], facing: (wall: number) => P2 | null, local: (p: P2) => P2, unit: number, wallHeight: number, notes: string[], placed: Placed[] = []): Decided[] {
   const { rows, used } = readSchedules(d.texts);
   const onLayer = (t: Text) => layerName(t.layer) === TEXT_LAYER;
   const tags = readTags(d.texts.filter((t) => !used.has(t) && onLayer(t)), local);
@@ -249,7 +249,7 @@ export function findOpenings(d: Drawing, walls: Strip[], places: Place[], facing
       const at: P2 = [o.place.u[0] * t + o.place.n[0] * c, o.place.u[1] * t + o.place.n[1] * c];
       return [{ i, title: title(o), name: o.name, door: o.kind !== 'window', at, out: face, width: width(o.place) }];
     });
-    for (const [k, seen] of lookAtElevations(d, outer, unit, notes)) {
+    for (const [k, seen] of lookAtElevations(d, outer, unit, notes, placed)) {
       const o = out[outer[k].i];
       const { height } = drafts[outer[k].i];
       const where = `${title(o)} on elevation ${seen.elevation}`;

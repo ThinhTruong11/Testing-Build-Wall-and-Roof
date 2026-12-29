@@ -3,7 +3,8 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { ViewCube } from './cube';
 import { clipPlane, cutFaces, type Section } from './section';
-import { ROOF_THICKNESS, SLAB_THICKNESS, between, type House, type Leaf, type P2, type P3 } from './house';
+import { SLAB_THICKNESS, between, type House, type Leaf, type P2, type P3, type RoofFace } from './house';
+import { parapets } from './parapet';
 
 export type Tab = '3d' | 'plan';
 export type Part = 'walls' | 'roof' | 'slab' | 'grid';
@@ -33,20 +34,15 @@ function polygons(faces: P3[][]): THREE.BufferGeometry {
   return g;
 }
 
-/** The roof as a slab of even height: underside, top, and the edge strip all round. */
-function roofGeometry(under: P3[][]): THREE.BufferGeometry {
-  const lift = (p: P3): P3 => [p[0], p[1], p[2] + ROOF_THICKNESS];
-  const key = (p: P3) => p.map(Math.round).join();
-  const inner = new Set(under.flatMap((f) => f.map((p, i) => `${key(p)}|${key(f[(i + 1) % f.length])}`)));
-  const rim: P3[][] = [];
-  for (const f of under) {
-    f.forEach((p, i) => {
-      const q = f[(i + 1) % f.length];
-      // an edge shared by two faces is a ridge or hip, not the edge of the roof
-      if (!inner.has(`${key(q)}|${key(p)}`)) rim.push([p, q, lift(q), lift(p)]);
-    });
-  }
-  return polygons([...under.map((f) => [...f].reverse()), ...under.map((f) => f.map(lift)), ...rim]);
+/** One face of the roof as a closed solid of even height. It can have inward corners. */
+function roofGeometry({ plan, under }: RoofFace, thickness: number): THREE.BufferGeometry {
+  const lift = (p: P3): P3 => [p[0], p[1], p[2] + thickness];
+  const tops = THREE.ShapeUtils.triangulateShape(plan.map(([x, y]) => new THREE.Vector2(x, y)), []).map((t) => t.map((k) => lift(under[k])));
+  const strip = under.map((p, i): P3[] => {
+    const q = under[(i + 1) % under.length];
+    return [p, q, lift(q), lift(p)];
+  });
+  return polygons([...tops, ...tops.map((t) => t.map(([x, y, z]): P3 => [x, y, z - thickness]).reverse()), ...strip]);
 }
 
 /** One layer of a wall as a closed solid. */
@@ -93,6 +89,8 @@ export class HouseView {
   private groups: Record<Part, THREE.Group> = { walls: new THREE.Group(), roof: new THREE.Group(), slab: new THREE.Group(), grid: new THREE.Group() };
   private panes = new THREE.Group();
   private ruler = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0x0b7a3b, depthTest: false, transparent: true }));
+  /** what the line drawn over the model is: a distance on the floor, or the way a roof face falls */
+  private mark: 'none' | 'distance' | 'fall' = 'none';
   private shown: Record<Part, boolean> = { walls: true, roof: true, slab: true, grid: true };
   private tab: Tab = '3d';
   private selected: string | null = null;
@@ -176,7 +174,9 @@ export class HouseView {
       pane.userData = { id: o.id };
       this.panes.add(pane);
     }
-    if (h.roof) this.add('roof', 'Roof', roofGeometry(h.roof.faces), materials.roof);
+    // not on the floor plan, where it would darken the wall below
+    for (const { id, leaves } of parapets(h)) for (const leaf of leaves) this.add('walls', id, leafGeometry(leaf), leafMaterials[leaf.material], 'over');
+    for (const f of h.roof?.faces ?? []) this.add('roof', f.id, roofGeometry(f, h.roof!.thickness), materials.roof);
     if (!h.slab) return;
     const slab = new THREE.BoxGeometry(h.length * MM, h.width * MM, SLAB_THICKNESS * MM);
     slab.translate((h.length * MM) / 2, (h.width * MM) / 2, (-SLAB_THICKNESS * MM) / 2);
@@ -199,8 +199,27 @@ export class HouseView {
     }
     this.ruler.geometry.dispose();
     this.ruler.geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    this.ruler.visible = !!line;
-    this.draw();
+    this.mark = line ? 'distance' : 'none';
+    this.paint();
+  }
+
+  /** An arrow down the middle of a roof face, the way water runs off it. */
+  fall(f: RoofFace, thickness: number) {
+    const [a, b, c] = THREE.ShapeUtils.triangulateShape(f.plan.map(([x, y]) => new THREE.Vector2(x, y)), [])
+      .map((t) => t.map((k) => f.plan[k]))
+      .sort((s, t) => Math.abs(THREE.ShapeUtils.area(t.map(([x, y]) => new THREE.Vector2(x, y)))) - Math.abs(THREE.ShapeUtils.area(s.map(([x, y]) => new THREE.Vector2(x, y)))))[0];
+    // the middle of the biggest triangle is always on the face
+    const mid: P2 = [(a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3];
+    const [x0, y0, z0] = f.under[0];
+    const steep = Math.tan((f.pitch * Math.PI) / 180);
+    const at = (along: number, side: number): number[] => {
+      const [x, y] = [mid[0] + f.down[0] * along - f.down[1] * side, mid[1] + f.down[1] * along + f.down[0] * side];
+      return [x, y, z0 + thickness + 30 - steep * ((x - x0) * f.down[0] + (y - y0) * f.down[1])].map((v) => v * MM);
+    };
+    this.ruler.geometry.dispose();
+    this.ruler.geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([at(-500, 0), at(500, 0), at(500, 0), at(250, 150), at(500, 0), at(250, -150)].flat(), 3));
+    this.mark = 'fall';
+    this.paint();
   }
 
   show(part: Part, on: boolean) {
@@ -208,9 +227,9 @@ export class HouseView {
     this.paint();
   }
 
-  /** Walls as glass, to see into the house. */
+  /** Walls and roof as glass, to see into the house. */
   seeThrough(on: boolean) {
-    for (const m of Object.values(leafMaterials)) Object.assign(m, { transparent: on, opacity: on ? 0.25 : 1, depthWrite: !on, needsUpdate: true });
+    for (const m of [...Object.values(leafMaterials), materials.roof]) Object.assign(m, { transparent: on, opacity: on ? 0.25 : 1, depthWrite: !on, needsUpdate: true });
     this.draw();
   }
 
@@ -341,6 +360,7 @@ export class HouseView {
       for (const o of g.children) o.visible = !(this.tab === 'plan' && o.userData.at === 'over');
       for (const o of g.children) if (o instanceof THREE.Mesh) o.material = o.userData.id === this.selected ? materials.selected : this.tab === 'plan' && part === 'walls' ? (o.userData.at ? materials.planWindow : materials.planWall) : this.tab === 'plan' && part === 'slab' ? materials.planSlab : o.userData.base;
     }
+    this.ruler.visible = this.mark === 'distance' || (this.mark === 'fall' && this.groups.roof.visible);
     this.panes.visible = this.groups.walls.visible;
     for (const o of this.panes.children) (o as THREE.Mesh).material = o.userData.id === this.selected ? pickedPane : paneMaterial;
     this.paintCut();
@@ -353,6 +373,7 @@ export class HouseView {
     const s = this.tab === '3d' ? this.section : null;
     const planes = s ? [clipPlane(s)] : [];
     for (const m of [...Object.values(leafMaterials), materials.roof, materials.slab, materials.selected, pickedPane, edgeMaterial]) m.clippingPlanes = planes;
+    this.ruler.material.clippingPlanes = this.mark === 'fall' ? planes : [];
     if (!s) return;
     for (const g of [this.groups.walls, this.groups.roof, this.groups.slab]) {
       if (!g.visible) continue;

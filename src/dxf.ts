@@ -3,7 +3,10 @@
 import type { P2 } from './house.ts';
 
 export interface Segment { layer: string; a: P2; b: P2 }
-export interface Hatch { layer: string; pattern: string; loops: P2[][] }
+/** color: the AutoCAD colour number, from the layer when the hatch has none of its own */
+export interface Hatch { layer: string; pattern: string; color: number; loops: P2[][] }
+/** A leader or a line narrowing to a point. A plain line with a head drawn on it is not one of these. */
+export interface Arrow { layer: string; from: P2; to: P2 }
 export interface Text {
   text: string;
   layer: string;
@@ -28,6 +31,9 @@ export interface Drawing {
   texts: Text[];
   inserts: Insert[];
   elevations: Elevation[];
+  arrows: Arrow[];
+  /** filled or closed triangles, which can be arrow heads */
+  triangles: P2[][];
   /** things that are not read, by layer: arcs, curved polyline parts, multilines and so on */
   skipped: Map<string, number>;
 }
@@ -77,6 +83,7 @@ function readFile(source: string) {
   const pairs = readPairs(source);
   const blocks = new Map<string, Block>();
   const model: Entity[] = [];
+  const layers: Entity[] = [];
   let unit: number | null = null;
   let section = '';
   let block: Block | null = null;
@@ -99,6 +106,7 @@ function readFile(source: string) {
     current = null;
     if (type === 'SECTION') section = pairs[i + 1]?.[1].trim() ?? '';
     else if (type === 'ENDSEC') section = '';
+    else if (section === 'TABLES' && type === 'LAYER') layers.push((current = { type, pairs: [], vertices: [] }));
     else if (section !== 'BLOCKS' && section !== 'ENTITIES') continue;
     else if (type === 'BLOCK') {
       block = { name: '', base: [0, 0], entities: [] };
@@ -115,7 +123,8 @@ function readFile(source: string) {
     }
   }
   if (!model.length) throw new DrawingError('Nothing is drawn in this file.');
-  return { unit, blocks, model };
+  const colors = new Map(layers.map((l) => [text(l, 2), Math.abs(num(l, 62, 7))]));
+  return { unit, blocks, model, colors };
 }
 
 /** The outlines of a hatch. Its data has to be read in order, as the same codes come back many times. */
@@ -157,6 +166,8 @@ function hatchLoops(e: Entity): P2[][] {
 }
 
 const plainText = (s: string) => s
+  .replace(/%%d/gi, '\u00b0')
+  .replace(/\\U\+([0-9A-F]{4})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
   .replace(/\\P/g, ' ')
   .replace(/\\[ACcFfHQTWp][^;\\]*;/g, '')
   .replace(/\\[LlOoKk]/g, '')
@@ -181,20 +192,28 @@ function textMiddle(e: Entity, whole: string): P2 {
 }
 
 export function readDxf(source: string): Drawing {
-  const { unit, blocks, model } = readFile(source);
-  const out: Drawing = { unit, segments: [], hatches: [], texts: [], inserts: [], elevations: [], skipped: new Map() };
+  const { unit, blocks, model, colors } = readFile(source);
+  const out: Drawing = { unit, segments: [], hatches: [], texts: [], inserts: [], elevations: [], arrows: [], triangles: [], skipped: new Map() };
   const skip = (layer: string) => out.skipped.set(layer, (out.skipped.get(layer) ?? 0) + 1);
 
   // where things are and on which layers, to size the blocks they are in
   let marks: { at: P2; layer: string }[] = [];
   const scales = new Map<string, number>();
 
-  const read = (entities: Entity[], m: Matrix, from: string | null, depth: number) => {
+  /** a leader's points start at its arrow head */
+  const leader = (layer: string, m: Matrix, points: P2[]) => {
+    if (points.length > 1) out.arrows.push({ layer, from: apply(m, points[1]), to: apply(m, points[0]) });
+  };
+  const pointsOf = (pairs: Pair[]) => pairs.flatMap(([code, v], i): P2[] => (code === 10 && pairs[i + 1]?.[0] === 20 ? [[parseFloat(v), parseFloat(pairs[i + 1][1])]] : []));
+
+  const read = (entities: Entity[], m: Matrix, from: string | null, depth: number, blockColor = 7) => {
     for (const e of entities) {
       if (num(e, 67) === 1 || num(e, 60) === 1) continue; // on a sheet, or hidden
       // layer 0 inside a block means the layer the block is placed on
       const own = text(e, 8, '0');
       const layer = own === '0' && from !== null ? from : own;
+      const given = num(e, 62, 256);
+      const color = given === 256 ? colors.get(layer) ?? 7 : given === 0 ? blockColor : given;
       if (e.type === 'LINE') {
         const [a, b] = [apply(m, [num(e, 10), num(e, 20)]), apply(m, [num(e, 11), num(e, 21)])];
         out.segments.push({ layer, a, b });
@@ -218,13 +237,29 @@ export function readDxf(source: string): Drawing {
         const t = times(m, facing(e));
         for (const p of points) marks.push({ at: apply(t, p.at), layer });
         const sides = num(e, 70) & 1 ? points.length : points.length - 1;
+        if (points.length === 3 && sides === 3) out.triangles.push(points.map((p) => apply(t, p.at)));
+        if (e.type === 'LWPOLYLINE') {
+          // the start and end width of each side come after its point
+          let k = -1;
+          const wide: P2[] = points.map(() => [0, 0]);
+          for (const [code, value] of e.pairs) {
+            if (code === 10) k++;
+            else if (k >= 0 && (code === 40 || code === 41)) wide[k][code - 40] = parseFloat(value);
+          }
+          const head = wide.findIndex(([a, b]) => (a > 0) !== (b > 0));
+          if (head >= 0 && head < sides && sides < 3) {
+            const toEnd = wide[head][1] === 0;
+            const [a, b] = [points[0].at, points[points.length - 1].at];
+            out.arrows.push({ layer, from: apply(t, toEnd ? a : b), to: apply(t, toEnd ? b : a) });
+          }
+        }
         for (let i = 0; i < sides; i++) {
           if (Math.abs(points[i].bulge) > 1e-6) skip(layer);
           else out.segments.push({ layer, a: apply(t, points[i].at), b: apply(t, points[(i + 1) % points.length].at) });
         }
       } else if (e.type === 'HATCH') {
         const t = times(m, facing(e));
-        out.hatches.push({ layer, pattern: text(e, 2).toUpperCase(), loops: hatchLoops(e).map((l) => l.map((p) => apply(t, p))) });
+        out.hatches.push({ layer, pattern: text(e, 2).toUpperCase(), color, loops: hatchLoops(e).map((l) => l.map((p) => apply(t, p))) });
       } else if (e.type === 'TEXT' || e.type === 'MTEXT' || e.type === 'ATTRIB') {
         if (e.type === 'ATTRIB' && num(e, 70) & 1) continue; // not shown
         const whole = e.pairs.filter((p) => p[0] === 3 || p[0] === 1).map((p) => p[1]).join('');
@@ -244,7 +279,7 @@ export function readDxf(source: string): Drawing {
           for (let row = 0; row < Math.max(1, num(e, 71, 1)); row++) {
             const [x, y] = [col * num(e, 44), row * num(e, 45)];
             const place: Matrix = [cos * sx, sin * sx, -sin * sy, cos * sy, num(e, 10) + cos * x - sin * y, num(e, 20) + sin * x + cos * y];
-            read(block.entities, times(times(times(m, facing(e)), place), [1, 0, 0, 1, -block.base[0], -block.base[1]]), layer, depth + 1);
+            read(block.entities, times(times(times(m, facing(e)), place), [1, 0, 0, 1, -block.base[0], -block.base[1]]), layer, depth + 1, color);
           }
         }
         if (marks.length) {
@@ -262,6 +297,11 @@ export function readDxf(source: string): Drawing {
         }
         for (const k of marks) outer.push(k);
         marks = outer;
+      } else if (e.type === 'LEADER') leader(layer, m, pointsOf(e.pairs));
+      else if (e.type === 'MULTILEADER' || e.type === 'MLEADER') {
+        const start = e.pairs.findIndex((p) => p[0] === 304 && p[1].includes('LEADER_LINE'));
+        const end = e.pairs.findIndex((p, i) => i > start && p[0] === 305);
+        if (start >= 0) leader(layer, m, pointsOf(e.pairs.slice(start, end < 0 ? undefined : end)));
       } else if (e.type === 'ACAD_TABLE') {
         // a table is drawn by a block of its own
         const block = blocks.get(text(e, 2).toUpperCase());
@@ -276,7 +316,14 @@ export function readDxf(source: string): Drawing {
           marks.push({ at: apply(t, [num(e, 10) + num(e, 40) * Math.cos(a), num(e, 20) + num(e, 40) * Math.sin(a)]), layer });
         }
         skip(layer);
-      } else if (NOT_READ.has(e.type)) skip(layer);
+      } else if (NOT_READ.has(e.type)) {
+        skip(layer);
+        if (e.type !== 'SOLID') continue;
+        const t = times(m, facing(e));
+        const corners = [0, 1, 2, 3].map((k): P2 => apply(t, [num(e, 10 + k), num(e, 20 + k)]));
+        const three = corners.filter((p, i) => !corners.slice(0, i).some((q) => Math.hypot(p[0] - q[0], p[1] - q[1]) < 1e-6));
+        if (three.length === 3) out.triangles.push(three);
+      }
     }
   };
   read(model, [1, 0, 0, 1, 0, 0], null, 0);
@@ -284,7 +331,7 @@ export function readDxf(source: string): Drawing {
   const plan = { ...out, skipped: new Map(out.skipped) };
   for (const block of blocks.values()) {
     if (!ELEVATION.test(block.name)) continue;
-    Object.assign(out, { segments: [], texts: [], hatches: [], inserts: [] });
+    Object.assign(out, { segments: [], texts: [], hatches: [], inserts: [], arrows: [], triangles: [] });
     const k = scales.get(block.name) || 1;
     read(block.entities, [k, 0, 0, k, 0, 0], null, 1);
     plan.elevations.push({ name: block.name, segments: out.segments, texts: out.texts });

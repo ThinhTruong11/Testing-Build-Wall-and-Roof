@@ -95,8 +95,8 @@ Chỗ nào dùng số mặc định thì app phải ghi rõ là "assumed" (giả
 
 ## 6. Màu
 
-- Mọi phần gỗ (khung gỗ tường ngoài và tường gỗ trong nhà) dùng một màu xám, giống nhau ở chế độ thường và See-through walls.
-- Ở chế độ See-through walls, mọi lớp tường đều nhìn xuyên được, kể cả gỗ.
+- Mọi phần gỗ (khung gỗ tường ngoài và tường gỗ trong nhà) dùng một màu xám, giống nhau ở chế độ thường và See-through Wall & Roof.
+- Ở chế độ See-through Wall & Roof, mọi lớp tường đều nhìn xuyên được, kể cả gỗ.
 - Mặt bằng 2D tô mọi tường một màu xám trong, thấy được lưới bên dưới.
 
 ## 7. Cửa (đã duyệt)

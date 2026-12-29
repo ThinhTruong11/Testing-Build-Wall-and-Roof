@@ -2,8 +2,8 @@
 New rule to build wall
 
 A test app that rebuilds, in 3D, a house that already has drawings. It is not for designing a new
-house, so walls and roof are not drawn or sized by hand. So far it reads the walls, doors and windows; slab
-and roof come later.
+house, so walls and roof are not drawn or sized by hand. So far it reads the walls, doors and
+windows, and the roof from its hatches or lines; the slab comes later.
 
 ## Run it
 
@@ -31,8 +31,9 @@ Then open the address it prints. `npm run build` runs the type check and makes t
 - **Commands**: just start typing. The text shows in the small box at the bottom of the drawing area and beside
   the mouse, with the commands that match. Enter runs the marked one, the arrow keys move the mark, Esc
   cancels. Click the box to see them all. `SECTION F 2000` cuts 2000 mm from the front (H height, F front, S side).
-- Click a wall or the roof to see its sizes.
-- The ticks at the bottom left: Roof, Walls and Slab show or hide those parts, See-through walls turns the
+- Click a wall or a roof face to see its sizes. The pitch of the roof can be changed there, for the whole roof or one
+  face, and is kept in this browser for the next time the same file is opened. The rules for the roof are in `docs/quy-tac-mai.md` (in Vietnamese).
+- The ticks at the bottom left: Roof, Walls and Slab show or hide those parts, See-through Wall & Roof turns the
   walls to glass, and Section cuts the house. For a section pick a horizontal or a vertical plane, type its
   height above the floor or its distance from the front or left side, and swap which side is kept.
 
@@ -53,6 +54,9 @@ Sizes are for layout only. Nothing is design checked.
 | `src/schedule.ts` | Reads the door and opening schedules |
 | `src/elevations.ts` | Checks the openings against the elevations |
 | `src/levels.ts` | Wall height from the floor and ceiling levels |
+| `src/roof.ts` | Finds the roof faces, their pitch and height |
+| `src/saved.ts` | Keeps the changed pitches for the next time |
+| `src/parapet.ts` | Closes the space between the outside walls and the roof |
 | `src/house.ts` | What a house is made of, and the made-up sample |
 | `src/command.ts` | The command line; the commands are listed in `src/main.ts` |
 | `src/section.ts` | Section cuts: the plane and the solid faces it leaves |
