@@ -124,6 +124,7 @@ Mỗi khoảng trống trên đường tường được xét lần lượt từ
 ### Thứ tự lấy kích thước
 
 1. Text trên layer `GENERIC-OPENING`, ví dụ `W1, 1.0H, 1.2W`: tên W1, cao 1000, rộng 1200. Số tính bằng mét.
+   Text chỉ có một con số từ 450 tới 6500, ví dụ `820`: cửa đi không tên, rộng 820 mm. App báo lại số cửa đọc kiểu này.
 2. Bảng `DOOR SCHEDULE` hoặc `OPENING SCHEDULE`, tra theo tên cửa (`W1`, `D02`, `SD01`, `GD1`).
 3. Cỡ ghi trong tên block, ví dụ `820 x 2400`.
 4. Số mặc định, ghi "assumed": cửa đi bệ 0, đỉnh 2100; cửa sổ bệ 900, đỉnh 2100.

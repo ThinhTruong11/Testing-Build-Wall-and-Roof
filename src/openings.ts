@@ -62,14 +62,24 @@ function sizes(text: string) {
   return { height: find('H'), width: find('W') };
 }
 
+/** A text that is only a number in mm, such as 820, is the width of a door. */
+function doorWidth(text: string): number | null {
+  const m = /^\s*(\d{3,4})\s*(?:MM)?\s*$/i.exec(text);
+  const v = m ? Number(m[1]) : 0;
+  return v >= MIN_OPENING && v <= MAX_WIDE_DOOR ? v : null;
+}
+
 /** Names and sizes of openings. The name and the sizes may be one text or a few beside each other. */
 function readTags(texts: Text[], local: (p: P2) => P2): Tag[] {
   const read = texts.map((t) => {
     const name = openingName(t.text);
     const word = /\bWINDOW/i.test(t.text) ? 'window' : /\bDOOR|\bSLIDER|\bROLLER/i.test(t.text) ? 'door' : null;
-    return { t, tag: { name, kind: kindOf(name) ?? word, ...sizes(t.text), at: local(t.mid), title: name ?? t.text } as Tag };
+    const bare = doorWidth(t.text);
+    const found = bare ? { height: null, width: bare } : sizes(t.text);
+    return { t, tag: { name, kind: kindOf(name) ?? word ?? (bare ? 'door' : null), ...found, at: local(t.mid), title: name ?? t.text } as Tag };
   }).filter(({ tag }) => tag.name || tag.kind || tag.width || tag.height);
-  const loose = read.filter(({ tag }) => !tag.name);
+  // a number alone comes last, so a name takes its own 1.2W before the 820 of the door next to it
+  const loose = read.filter(({ tag }) => !tag.name).sort((a, b) => Number(!!doorWidth(a.t.text)) - Number(!!doorWidth(b.t.text)));
   const joined = new Set<Tag>();
   for (const { t, tag } of loose) {
     const far = (o: Text) => Math.hypot(o.mid[0] - t.mid[0], o.mid[1] - t.mid[1]);
@@ -227,6 +237,9 @@ export function findOpenings(d: Drawing, walls: Strip[], places: Place[], facing
   if (differ.length) notes.push(`Text and table give different sizes, the text is used: ${differ.join(', ')}.`);
   const lost = tags.filter((t) => ![...tagAt.values()].includes(t)).map((t) => t.title);
   if (lost.length) notes.push(`No opening beside these texts, please check: ${lost.join(', ')}.`);
+
+  const bare = [...tagAt.values()].filter((t) => !t.name && doorWidth(t.title)).length;
+  if (bare) notes.push(`${bare} ${bare === 1 ? 'text' : 'texts'} with only a number, such as 820: read as the width of a door with no name.`);
 
   if (d.elevations.length) {
     const outer = out.flatMap((o, i) => {
