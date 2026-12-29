@@ -11,6 +11,7 @@ import { moveOpening, reach, toCorner } from './move';
 import { DOOR_HEAD, WINDOW_HEAD, WINDOW_SILL } from './openings';
 import { planPdf } from './pdf';
 import { PROJECT_FILE, readProject, writeProject } from './project';
+import { CLOSE, toResid } from './resid';
 import { MAX_PITCH, OFF, roofTop, settle } from './roof';
 import { goodChecks, loadChecks, loadOpenings, loadPitches, matchOpenings, matchPitches, openingToSave, putBack, saveChecks, saveOpenings, savePitches, toSave, type Checks, type SavedOpening, type SavedPitch, type Store } from './saved';
 import type { Section, SectionPlane } from './section';
@@ -785,12 +786,23 @@ const export3d = () => fileJob('Export', async () => {
   await exportFile('3D Model', '.html', async () => viewer.replace('__MODEL__', () => model));
 });
 
+/** A model file that HCT-ResiD opens. Its roofs are simpler, so the message tells how far off the roof is. */
+const exportResid = () => fileJob('Export', async () => {
+  if (!house) return;
+  await finishTyping();
+  const { model, fit } = toResid(house, shown);
+  const roof = !fit ? '. There is no roof in it.' : fit.most <= CLOSE && fit.bare < 0.005 ? '. The roof matches.'
+    : `. The roof is up to ${mm(fit.most)} off; ${Math.floor(fit.share * 100)}% of it is within ${CLOSE} mm.${fit.bare >= 0.005 ? ` ${Math.ceil(fit.bare * 100)}% of it is left out.` : ''}`;
+  await exportFile('HCT-ResiD', '.model.json', async () => JSON.stringify(model), roof);
+});
+
 for (const id of ['open', 'open-main']) $(id).addEventListener('click', open);
 $('save').addEventListener('click', () => save(false));
 $('save-as').addEventListener('click', () => save(true));
 $('export-dwg').addEventListener('click', exportDwg);
 $('export-pdf').addEventListener('click', exportPdf);
 $('export-3d').addEventListener('click', export3d);
+$('export-resid').addEventListener('click', exportResid);
 $('file-menu').addEventListener('click', () => $('file-menu').hidePopover());
 addEventListener('keydown', (e) => {
   if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
@@ -985,7 +997,7 @@ commandLine($('viewport'), [
     save(true);
     return 'Save As';
   }),
-  ...([['DWG', 'Export the plan to DWG', exportDwg], ['PDF', 'Export the plan to PDF', exportPdf], ['WEB', 'Export the 3D model', export3d]] as const).map(([name, about, run]) => plain(name, [`export${name.toLowerCase()}`], about, () => {
+  ...([['DWG', 'Export the plan to DWG', exportDwg], ['PDF', 'Export the plan to PDF', exportPdf], ['WEB', 'Export the 3D model', export3d], ['RESID', 'Export to HCT-ResiD', exportResid]] as const).map(([name, about, run]) => plain(name, [`export${name.toLowerCase()}`], about, () => {
     needHouse();
     run();
     return about;

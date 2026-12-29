@@ -33,6 +33,8 @@ Then open the address it prints. `npm run build` runs the type check and makes t
     `GENERIC-ROOF`. It needs AutoCAD 2018 or later on this computer; without it a DXF is saved instead.
   - **Export to PDF**: the floor plan on one A3 page, to scale.
   - **Export to 3D Model**: one web page that shows the model in any browser, also with no internet.
+  - **Export to HCT-ResiD**: a `.model.json` file for **Open model or project** in HCT-ResiD, with the walls, openings,
+    a slab made from the outline of the walls, and the roof as hip, gable, skillion and flat blocks. The message tells how far off the roof is.
 - **Show a sample house** shows a made-up house, to see what a rebuilt one will look like.
 - The project or house name, top left: taken from the file name, click it to change it. It is saved in the project.
 - **3D model** and **Floor plan** views, bottom left. Wheel zooms, wheel drag moves, right drag turns the 3D view.
