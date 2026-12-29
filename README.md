@@ -20,6 +20,8 @@ Then open the address it prints. `npm run build` runs the type check and makes t
   layer `GENERIC-WALL`, or from other wall layers when there is none, and brick from the `ANSI32` hatch. Doors and
   windows are the gaps in the lines: from text on layer `GENERIC-OPENING` (`W1, 1.0H, 1.2W`) and the door or opening
   schedule, then door and window blocks. Blocks ending in `_E1` to `_E8` are elevations and give the head heights. The rules are in `docs/quy-tac-tuong.md` (in Vietnamese).
+- The slab comes from layer `GENERIC-Slab` (or `GENERIC-Footing`), its levels from the blocks `Floor RL` and its steps from
+  the blocks `Step Symbol - Metric`, with a rebate under brick and Hebel. The rules are in `docs/quy-tac-san.md` (in Vietnamese).
 - The panel on the right lists what was found. **Warning notes** holds what to check. Click a note to light up its parts
   in the model and on the plan, and tick Yes or No; after No on a number, fill in the right one. **Save** below the
   notes builds the model and the plan again. Answers are kept like the other changes. Click a wall for its type and layers. Click a
@@ -27,10 +29,12 @@ Then open the address it prints. `npm run build` runs the type check and makes t
   nearest corner; its width follows the wall lines. Changes are kept in this browser for the next time the same file is opened.
 - **File**, top right:
   - **Open** (Ctrl+O): a DXF drawing or a saved project.
-  - **Save** (Ctrl+S) and **Save As** (Ctrl+Shift+S): one `.wallroof` file with the drawing and every change in it.
+  - **Save** (Ctrl+S) and **Save As** (Ctrl+Shift+S): one `.hctresid.json` file with the drawing and every change in it.
+    HCT-ResiD opens the same file. If it is saved again there, that copy has no drawing and does not open here, so keep
+    this one. Older `.wallroof` projects still open.
     It never writes over the architect's drawing. In a project, changes are kept only when it is saved.
-  - **Export to DWG**: the floor plan as lines in AutoCAD 2018 format, on layers `GENERIC-WALL`, `GENERIC-OPENING` and
-    `GENERIC-ROOF`. It needs AutoCAD 2018 or later on this computer; without it a DXF is saved instead.
+  - **Export to DWG**: the floor plan as lines in AutoCAD 2018 format, on layers `GENERIC-WALL`, `GENERIC-OPENING`,
+    `GENERIC-ROOF` and `GENERIC-Slab`. It needs AutoCAD 2018 or later on this computer; without it a DXF is saved instead.
   - **Export to PDF**: the floor plan on one A3 page, to scale.
   - **Export to 3D Model**: one web page that shows the model in any browser, also with no internet.
   - **Export to HCT-ResiD**: a `.model.json` file for **Open model or project** in HCT-ResiD, with the walls, openings,

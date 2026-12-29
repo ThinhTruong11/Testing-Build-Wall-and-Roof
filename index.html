@@ -20,11 +20,11 @@
         <button id="export-3d">Export to 3D Model</button>
         <button id="export-resid">Export to HCT-ResiD</button>
       </div>
-      <input id="file" type="file" accept=".dxf,.dwg,.wallroof" hidden />
+      <input id="file" type="file" accept=".dxf,.dwg,.json,.wallroof" hidden />
     </header>
 
     <!-- the tools go in this strip once they are built -->
-    <div id="tools" class="tools"></div>
+    <div id="tools" class="tools"><button id="side-open" class="fold" aria-label="Show the panel" title="Show the panel" aria-expanded="false" aria-controls="side"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M2 3h12v10H2zM10 3v10M7 6 5 8l2 2" /></svg></button></div>
 
     <main id="viewport" class="viewport">
       <div id="notice" class="notice" role="status"></div>
@@ -59,7 +59,8 @@
       </div>
     </div>
 
-    <aside class="side">
+    <aside id="side" class="side">
+      <button id="side-close" class="fold" aria-label="Hide the panel" title="Hide the panel" aria-expanded="true" aria-controls="side"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M2 3h12v10H2zM10 3v10M5 6l2 2-2 2" /></svg></button>
       <section id="selected" aria-live="polite"></section>
 
       <section>

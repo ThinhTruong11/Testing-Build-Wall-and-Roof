@@ -2,11 +2,12 @@
 // a wall is one straight box with openings cut in it, and a roof is a hip, gable, skillion or flat block over a
 // rectangle. So walls in line are joined over their openings, and each roof is made of a few blocks that go
 // through each other. How far that is from our own roof is measured, for the user to be told.
-import { SLAB_THICKNESS, type House, type Leaf, type P2, type Roof } from './house.ts';
+import { along, distinct, footprints, mainWay } from './footprint.ts';
+import type { House, P2, Roof } from './house.ts';
 
 type BlockType = 'hip' | 'gable' | 'skillion' | 'flat';
 interface Cut { kind: 'door' | 'window' | 'opening'; offset: number; width: number; sill: number; head: number; tag?: string; source: string }
-interface Row { u: P2; n: P2; lo: number; hi: number; spans: [number, number][]; cuts: { t0: number; t1: number; cut: Omit<Cut, 'offset' | 'width'> }[] }
+interface Row { floor: number; u: P2; n: P2; lo: number; hi: number; spans: [number, number][]; cuts: { t0: number; t1: number; cut: Omit<Cut, 'offset' | 'width'> }[] }
 
 /** mm: faces and ends this close are the same */
 const SAME = 2;
@@ -23,42 +24,26 @@ const isIn = (p: P2, loop: P2[]) => loop.reduce((odd, a, i) => {
   const b = loop[(i + 1) % loop.length];
   return a[1] > p[1] !== b[1] > p[1] && p[0] < a[0] + ((b[0] - a[0]) * (p[1] - a[1])) / (b[1] - a[1]) ? !odd : odd;
 }, false);
-const distinct = (values: number[], gap: number) => [...values].sort((a, b) => a - b).filter((v, i, all) => !i || v - all[i - 1] > gap);
 
 // ---- walls
 
-function along(leaves: Leaf[]): { u: P2; n: P2; t0: number; t1: number; lo: number; hi: number } | null {
-  if (!leaves.length) return null;
-  const { stations } = leaves[0];
-  const [a, b] = [stations[0].p, stations[stations.length - 1].p];
-  const long = Math.hypot(b[0] - a[0], b[1] - a[1]);
-  if (long < 1) return null;
-  let u: P2 = [(b[0] - a[0]) / long, (b[1] - a[1]) / long];
-  // the same way for walls in line, whichever end they start from
-  if (u[0] < -1e-4 || (Math.abs(u[0]) <= 1e-4 && u[1] < 0)) u = [-u[0], -u[1]];
-  const n: P2 = [-u[1], u[0]];
-  const points = leaves.flatMap((l) => l.stations.flatMap((s) => [s.p, s.q]));
-  const [t, c] = [points.map((p) => dot(p, u)), points.map((p) => dot(p, n))];
-  return { u, n, t0: Math.min(...t), t1: Math.max(...t), lo: Math.min(...c), hi: Math.max(...c) };
-}
-
 function wallRows(h: House): Row[] {
   const rows: Row[] = [];
-  const row = (s: NonNullable<ReturnType<typeof along>>) => {
-    let r = rows.find((x) => Math.abs(dot(x.u, s.n)) < 1e-3 && Math.abs(x.lo - s.lo) <= SAME && Math.abs(x.hi - s.hi) <= SAME);
-    if (!r) rows.push((r = { u: s.u, n: s.n, lo: s.lo, hi: s.hi, spans: [], cuts: [] }));
+  const row = (s: NonNullable<ReturnType<typeof along>>, floor: number) => {
+    let r = rows.find((x) => x.floor === floor && Math.abs(dot(x.u, s.n)) < 1e-3 && Math.abs(x.lo - s.lo) <= SAME && Math.abs(x.hi - s.hi) <= SAME);
+    if (!r) rows.push((r = { floor, u: s.u, n: s.n, lo: s.lo, hi: s.hi, spans: [], cuts: [] }));
     return r;
   };
   const openings = h.openings ?? [];
   // the parts of a wall one by one: a door cut out of it is put back as an opening
   for (const w of h.walls) {
     const whole = along(w.leaves);
-    if (whole) row(whole).spans.push([whole.t0, whole.t1]);
+    if (whole) row(whole, w.floor).spans.push([whole.t0, whole.t1]);
   }
   for (const o of openings) {
     const s = along(o.solid);
     if (!s) continue;
-    const r = row(s);
+    const r = row(s, h.walls.find((w) => w.id === o.wall)?.floor ?? 0);
     const beside = along(o.filler);
     r.spans.push([s.t0, s.t1], ...(beside ? [[beside.t0, beside.t1] as [number, number]] : []));
     // the middle of the opening is its width wide; layers at a corner can run on a little
@@ -72,7 +57,7 @@ function wallRows(h: House): Row[] {
 
 function residWalls(h: House) {
   const out: { id: string; a: P2; b: P2; thickness: number; base: number; height: number; openings: Cut[] }[] = [];
-  for (const { u, n, lo, hi, spans, cuts } of wallRows(h)) {
+  for (const { floor, u, n, lo, hi, spans, cuts } of wallRows(h)) {
     const joined: [number, number][] = [];
     for (const [s, t] of [...spans].sort((a, b) => a[0] - b[0])) {
       const last = joined[joined.length - 1];
@@ -88,7 +73,7 @@ function residWalls(h: House) {
       if (t1 - t0 < 1) continue;
       const c = (lo + hi) / 2;
       const at = (t: number): P2 => [round(u[0] * t + n[0] * c), round(u[1] * t + n[1] * c)];
-      out.push({ id: '', a: at(t0), b: at(t1), thickness: round(hi - lo), base: 0, height: h.wallHeight, openings: mine.map((m) => ({ ...m.cut, offset: round(m.t0 - t0), width: round(m.t1 - m.t0) })) });
+      out.push({ id: '', a: at(t0), b: at(t1), thickness: round(hi - lo), base: floor, height: h.wallHeight, openings: mine.map((m) => ({ ...m.cut, offset: round(m.t0 - t0), width: round(m.t1 - m.t0) })) });
     }
   }
   out.sort((a, b) => Math.min(a.a[1], a.b[1]) - Math.min(b.a[1], b.b[1]) || a.a[0] - b.a[0]);
@@ -97,62 +82,6 @@ function residWalls(h: House) {
 }
 
 // ---- slab: the ground inside the outside walls
-
-/** The way most of the wall runs, so that it is level with the page. */
-function mainWay(ways: { u: P2; long: number }[]): P2 {
-  const votes = ways.map(({ u }) => ways.reduce((sum, w) => sum + (Math.min(Math.abs(dot(u, w.u)), Math.abs(u[0] * w.u[1] - u[1] * w.u[0])) < 0.002 ? w.long : 0), 0));
-  const u = ways[votes.indexOf(Math.max(...votes))]?.u ?? [1, 0];
-  // the turn nearest to the page, so square houses stay as they are
-  return Math.abs(u[0]) >= Math.abs(u[1]) ? (u[0] < 0 ? [-u[0], -u[1]] : u) : u[1] < 0 ? [-u[1], u[0]] : [u[1], -u[0]];
-}
-
-/** Cells in a grid that hang together, side by side. */
-function islands(cells: boolean[][]): [number, number][][] {
-  const seen = cells.map((c) => c.map(() => false));
-  const out: [number, number][][] = [];
-  cells.forEach((col, i) => col.forEach((on, j) => {
-    if (!on || seen[i][j]) return;
-    const list: [number, number][] = [[i, j]];
-    seen[i][j] = true;
-    for (let k = 0; k < list.length; k++) for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-      const [x, y] = [list[k][0] + a, list[k][1] + b];
-      if (cells[x]?.[y] && !seen[x][y]) {
-        seen[x][y] = true;
-        list.push([x, y]);
-      }
-    }
-    out.push(list);
-  }));
-  return out;
-}
-
-/** The outside line round some cells, anticlockwise. */
-function around(list: [number, number][], xs: number[], ys: number[]): P2[] {
-  const on = new Set(list.map((c) => c.join()));
-  const next = new Map<string, [number, number][]>();
-  const side = (a: [number, number], b: [number, number]) => next.set(a.join(), [...(next.get(a.join()) ?? []), b]);
-  for (const [i, j] of list) {
-    if (!on.has(`${i},${j - 1}`)) side([i, j], [i + 1, j]);
-    if (!on.has(`${i + 1},${j}`)) side([i + 1, j], [i + 1, j + 1]);
-    if (!on.has(`${i},${j + 1}`)) side([i + 1, j + 1], [i, j + 1]);
-    if (!on.has(`${i - 1},${j}`)) side([i, j + 1], [i, j]);
-  }
-  // from the lowest cell on the left, which is on the outside
-  const first = [...list].sort((a, b) => a[0] - b[0] || a[1] - b[1])[0];
-  const loop: [number, number][] = [];
-  let [at, way]: [[number, number], [number, number]] = [[first[0], first[1]], [1, 0]];
-  do {
-    loop.push(at);
-    const turn = (b: [number, number]) => way[0] * (b[1] - at[1]) - way[1] * (b[0] - at[0]);
-    const to = next.get(at.join())!.sort((a, b) => turn(b) - turn(a))[0];
-    way = [Math.sign(to[0] - at[0]), Math.sign(to[1] - at[1])];
-    at = to;
-  } while (at.join() !== loop[0].join() && loop.length < 10_000);
-  return loop.filter((p, i) => {
-    const [a, b] = [loop[(i - 1 + loop.length) % loop.length], loop[(i + 1) % loop.length]];
-    return !((a[0] === p[0] && b[0] === p[0]) || (a[1] === p[1] && b[1] === p[1]));
-  }).map(([i, j]): P2 => [xs[i], ys[j]]);
-}
 
 /** Two outlines as one, joined along the shortest line between them, which is gone over there and back. */
 function link(a: P2[], b: P2[]): P2[] {
@@ -174,37 +103,24 @@ function link(a: P2[], b: P2[]): P2[] {
 }
 
 function slabs(h: House) {
-  const strips = [...h.walls.map((w) => w.leaves), ...(h.openings ?? []).flatMap((o) => [o.solid, o.filler])].map(along).filter((s) => s !== null);
-  const u = mainWay(strips.map((s) => ({ u: s.u, long: s.t1 - s.t0 })));
-  const n: P2 = [-u[1], u[0]];
-  const boxes = strips.filter((s) => Math.min(Math.abs(dot(s.u, u)), Math.abs(dot(s.u, n))) < 0.02).map((s) => {
-    const ends = [[s.t0, s.lo], [s.t1, s.hi]].map(([t, c]): P2 => [s.u[0] * t + s.n[0] * c, s.u[1] * t + s.n[1] * c]);
-    const [x, y] = [ends.map((p) => dot(p, u)), ends.map((p) => dot(p, n))];
-    return [Math.min(...x), Math.min(...y), Math.max(...x), Math.max(...y)];
-  });
-  if (!boxes.length) return [];
-  const [xs, ys] = [0, 1].map((k) => {
-    const v = distinct(boxes.flatMap((b) => [b[k], b[k + 2]]), SAME);
-    // a way round the house
-    return [v[0] - 1000, ...v, v[v.length - 1] + 1000];
-  });
-  const over = (b: number[], i: number, j: number) => {
-    const [x, y] = [(xs[i] + xs[i + 1]) / 2, (ys[j] + ys[j + 1]) / 2];
-    return x > b[0] && x < b[2] && y > b[1] && y < b[3];
-  };
-  const grid = (on: (i: number, j: number) => boolean) => xs.slice(1).map((_, i) => ys.slice(1).map((__, j) => on(i, j)));
-  const wall = grid((i, j) => boxes.some((b) => over(b, i, j)));
-  const outside = new Set(islands(wall.map((c) => c.map((v) => !v))).find((l) => l.some(([i, j]) => !i && !j))!.map((c) => c.join()));
-  const room = (i: number, j: number) => i >= 0 && j >= 0 && i < xs.length - 1 && j < ys.length - 1 && !wall[i][j] && !outside.has(`${i},${j}`);
-  // walls round a room are on the slab; one that stands off on its own is not
-  const bearing = boxes.filter((b) => wall.some((col, i) => col.some((_, j) => over(b, i, j) && (room(i - 1, j) || room(i + 1, j) || room(i, j - 1) || room(i, j + 1)))));
-  const area = (p: P2[]) => p.reduce((sum, [x, y], i) => sum + x * p[(i + 1) % p.length][1] - p[(i + 1) % p.length][0] * y, 0) / 2;
-  const outlines = islands(grid((i, j) => room(i, j) || bearing.some((b) => over(b, i, j)))).map((l) => around(l, xs, ys)).filter((p) => area(p) > 1e6)
-    .sort((a, b) => area(b) - area(a));
-  if (!outlines.length) return [];
+  const outlines = footprints(h);
+  if (!outlines.length || !h.slabs.length) return [];
   // HCT-ResiD tells the outside walls, which it shows in layers, by one slab only: so houses apart share one
-  const outline = outlines.reduce(link).map(([x, y]): P2 => [round(u[0] * x + n[0] * y), round(u[1] * x + n[1] * y)]);
-  return [{ id: 'S1', level: 'FFL', thickness: SLAB_THICKNESS, outline, note: 'Made from the outline of the walls.' }];
+  const own = (id: number, outline: P2[], thickness: number, elevation: number, note: string) => ({ id: `S${id}`, level: 'FFL', thickness, elevation, outline: outline.map(([x, y]): P2 => [round(x), round(y)]), note });
+  const outside = outlines.reduce(link);
+  const lowest = Math.min(...h.slabs.map((x) => x.floor));
+  if (h.slabs.some((x) => x.floor !== lowest)) {
+    // houses at different levels need slabs of their own, so the shared one is only a thin sheet under them
+    const under = Math.min(...h.slabs.flatMap((x) => x.parts.map((p) => x.floor + p.top - x.thickness)));
+    return [
+      own(1, outside, 1, under, 'A thin sheet, only to tell HCT-ResiD which walls are outside walls. Not a slab.'),
+      ...h.slabs.map((x, i) => own(i + 2, x.outline, x.thickness, x.floor + x.level, x.kind === 'house' ? 'house slab' : 'outdoor slab (alfresco, porch or patio)')),
+    ];
+  }
+  return [
+    own(1, outside, h.slabs[0].thickness, lowest, 'Made from the outline of the walls.'),
+    ...h.slabs.filter((x) => x.kind === 'outdoor').map((x, i) => own(i + 2, x.outline, x.thickness, x.floor + x.level, 'outdoor slab (alfresco, porch or patio)')),
+  ];
 }
 
 // ---- roof
@@ -326,7 +242,7 @@ function blocksFor(roof: Roof, part: number) {
     return {
       type, pitch, eave_overhang: eave,
       // it draws a flat roof 150 above this
-      base_elevation: round(type === 'flat' ? low - 150 : low + eave * steep(pitch)),
+      base_elevation: round(faces[0].floor + (type === 'flat' ? low - 150 : low + eave * steep(pitch))),
       rect: { center: [round(u[0] * centre[0] + n[0] * centre[1]), round(u[1] * centre[0] + n[1] * centre[1])] as P2, angle_deg: Math.round((angle + quarter * 90) * 1000) / 1000, length: round(length - 2 * eave), width: round(width - 2 * eave) },
     };
   });
@@ -350,7 +266,7 @@ export function toResid(h: House, source: string): { model: object; fit: Fit | n
     import_report: {
       counts: { walls: walls.length, openings: cuts.length, doors: cuts.filter((c) => c.kind === 'door').length, windows: cuts.filter((c) => c.kind === 'window').length, columns: 0 },
       stripped: { blocks: 0, entities_on_ignored_layers: 0, top_blocks: [] }, views: [],
-      level_notes: [`Exported from Wall and Roof. Levels are above the floor (0), not from the site. Wall height ${mm(h.wallHeight)} mm${h.heightAssumed ? ' is assumed' : ''}.`],
+      level_notes: [`Exported from Wall and Roof. Levels are above the floor of the first house (0), not from the site. Wall height ${mm(h.wallHeight)} mm${h.heightAssumed ? ' is assumed' : ''}.`],
       warnings: fit ? [`The roof is made of ${fit.blocks} ${fit.blocks === 1 ? 'block' : 'blocks'} and is up to ${mm(fit.most)} mm off the roof in Wall and Roof.`] : [],
     },
   };

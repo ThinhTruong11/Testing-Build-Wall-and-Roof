@@ -14,6 +14,7 @@ import { isWallLayer, layerName, type LayerChoice } from './layers.ts';
 import { wallHeight } from './levels.ts';
 import { findOpenings, type Place, type Strip } from './openings.ts';
 import { readRoof, roofTop } from './roof.ts';
+import { readSlabs, setRoofFloors } from './slab.ts';
 
 const MIN_WALL = 65;
 const MAX_WALL = 400;
@@ -771,7 +772,7 @@ export function readWalls(d: Drawing, choice: LayerChoice, given: Given = {}): H
     id: `Wall ${i + 1}`, kind, from, thickness: w.hi - w.lo, top: height,
     length: longest(w.skins.map((s) => toLeaf(w, s, endOf(w, s, 0), endOf(w, s, 1), 0, height))),
     layers: w.skins.map((s) => ({ material: s.material, thickness: s.hi - s.lo })),
-    out: facing(i),
+    out: facing(i), floor: 0,
     leaves: w.skins.flatMap((s) => layerParts(w, s, cutsIn(w), height)),
     check: length(w) < SHORT && !w.joined[0] && !w.joined[1] && !inLine(w),
   }));
@@ -807,10 +808,12 @@ export function readWalls(d: Drawing, choice: LayerChoice, given: Given = {}): H
     const steps = Math.max(1, Math.ceil(Math.hypot(n[0] - m[0], n[1] - m[1]) / 500));
     return Array.from({ length: steps + 1 }, (_, i): P2 => [m[0] + ((n[0] - m[0]) * i) / steps, m[1] + ((n[1] - m[1]) * i) / steps]);
   }));
+  const { slabs, floorAt } = readSlabs(d, local, walls, openings, notes, given);
   const roof = readRoof(d, local, unit, under, height, views, notes, given);
+  if (roof) setRoofFloors(roof, floorAt, notes);
 
   return {
-    length: size[0], width: size[1], walls, openings, roof, slab: false,
-    wallHeight: height, heightAssumed: read === null && given.wallHeight === undefined, top: roof ? roofTop(roof) : height, notes,
+    length: size[0], width: size[1], walls, openings, roof, slabs,
+    wallHeight: height, heightAssumed: read === null && given.wallHeight === undefined, top: roof ? roofTop(roof) : height + Math.max(0, ...walls.map((w) => w.floor)), notes,
   };
 }

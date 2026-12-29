@@ -11,3 +11,6 @@ dist/
 *.ifc
 # saved projects have the drawing in them
 *.wallroof
+*.hctresid*.json
+# and exports have the house from it
+*.model.json

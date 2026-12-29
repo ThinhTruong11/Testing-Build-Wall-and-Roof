@@ -17,6 +17,8 @@ export interface Text {
 }
 /** A placed block: the corners of the box round it, turned as the block is, and the layers drawn on in it. */
 export interface Insert { name: string; layer: string; corners: P2[]; layers: string[] }
+/** A placed block with the words in it or on it, such as a floor level. */
+export interface Label { name: string; at: P2; texts: string[] }
 /** An elevation, in its own coordinates. */
 export interface Elevation { name: string; segments: Segment[]; texts: Text[] }
 
@@ -30,6 +32,7 @@ export interface Drawing {
   hatches: Hatch[];
   texts: Text[];
   inserts: Insert[];
+  labels: Label[];
   elevations: Elevation[];
   arrows: Arrow[];
   /** filled or closed triangles, which can be arrow heads */
@@ -84,6 +87,7 @@ function readFile(source: string) {
   const blocks = new Map<string, Block>();
   const model: Entity[] = [];
   const layers: Entity[] = [];
+  const records: Entity[] = [];
   let unit: number | null = null;
   let section = '';
   let block: Block | null = null;
@@ -107,6 +111,7 @@ function readFile(source: string) {
     if (type === 'SECTION') section = pairs[i + 1]?.[1].trim() ?? '';
     else if (type === 'ENDSEC') section = '';
     else if (section === 'TABLES' && type === 'LAYER') layers.push((current = { type, pairs: [], vertices: [] }));
+    else if (section === 'TABLES' && type === 'BLOCK_RECORD') records.push((current = { type, pairs: [], vertices: [] }));
     else if (section !== 'BLOCKS' && section !== 'ENTITIES') continue;
     else if (type === 'BLOCK') {
       block = { name: '', base: [0, 0], entities: [] };
@@ -124,7 +129,15 @@ function readFile(source: string) {
   }
   if (!model.length) throw new DrawingError('Nothing is drawn in this file.');
   const colors = new Map(layers.map((l) => [text(l, 2), Math.abs(num(l, 62, 7))]));
-  return { unit, blocks, model, colors };
+  // a dynamic block that was changed is placed under a made-up name such as *U12, and points to its own block
+  const byHandle = new Map(records.map((r) => [text(r, 5).toUpperCase(), text(r, 2)]));
+  const names = new Map<string, string>();
+  for (const r of records) {
+    const tag = r.pairs.findIndex(([code, v]) => code === 1001 && v.trim().toUpperCase() === 'ACDBBLOCKREPBTAG');
+    const own = tag < 0 ? undefined : byHandle.get(r.pairs.slice(tag).find(([code]) => code === 1005)?.[1].trim().toUpperCase() ?? '');
+    if (own) names.set(text(r, 2).toUpperCase(), own);
+  }
+  return { unit, blocks, model, colors, names };
 }
 
 /** The outlines of a hatch. Its data has to be read in order, as the same codes come back many times. */
@@ -192,8 +205,8 @@ function textMiddle(e: Entity, whole: string): P2 {
 }
 
 export function readDxf(source: string): Drawing {
-  const { unit, blocks, model, colors } = readFile(source);
-  const out: Drawing = { unit, segments: [], hatches: [], texts: [], inserts: [], elevations: [], arrows: [], triangles: [], skipped: new Map() };
+  const { unit, blocks, model, colors, names } = readFile(source);
+  const out: Drawing = { unit, segments: [], hatches: [], texts: [], inserts: [], labels: [], elevations: [], arrows: [], triangles: [], skipped: new Map() };
   const skip = (layer: string) => out.skipped.set(layer, (out.skipped.get(layer) ?? 0) + 1);
 
   // where things are and on which layers, to size the blocks they are in
@@ -207,7 +220,10 @@ export function readDxf(source: string): Drawing {
   const pointsOf = (pairs: Pair[]) => pairs.flatMap(([code, v], i): P2[] => (code === 10 && pairs[i + 1]?.[0] === 20 ? [[parseFloat(v), parseFloat(pairs[i + 1][1])]] : []));
 
   const read = (entities: Entity[], m: Matrix, from: string | null, depth: number, blockColor = 7) => {
+    // the words filled in on a block come right after it
+    let label: Label | null = null;
     for (const e of entities) {
+      if (e.type !== 'ATTRIB') label = null;
       if (num(e, 67) === 1 || num(e, 60) === 1) continue; // on a sheet, or hidden
       // layer 0 inside a block means the layer the block is placed on
       const own = text(e, 8, '0');
@@ -263,6 +279,7 @@ export function readDxf(source: string): Drawing {
       } else if (e.type === 'TEXT' || e.type === 'MTEXT' || e.type === 'ATTRIB') {
         if (e.type === 'ATTRIB' && num(e, 70) & 1) continue; // not shown
         const whole = e.pairs.filter((p) => p[0] === 3 || p[0] === 1).map((p) => p[1]).join('');
+        if (e.type === 'ATTRIB') label?.texts.push(plainText(whole));
         out.texts.push({ text: plainText(whole), layer, mid: apply(m, textMiddle(e, whole)), at: apply(m, [num(e, 10), num(e, 20)]), height: num(e, 40) * Math.hypot(m[0], m[1]) });
       } else if (e.type === 'INSERT') {
         const block = blocks.get(text(e, 2).toUpperCase());
@@ -272,6 +289,7 @@ export function readDxf(source: string): Drawing {
           continue;
         }
         const outer = marks;
+        const wordsBefore = out.texts.length;
         marks = [];
         const [sx, sy, turn] = [num(e, 41, 1), num(e, 42, 1), (num(e, 50) * Math.PI) / 180];
         const [cos, sin] = [Math.cos(turn), Math.sin(turn)];
@@ -282,6 +300,8 @@ export function readDxf(source: string): Drawing {
             read(block.entities, times(times(times(m, facing(e)), place), [1, 0, 0, 1, -block.base[0], -block.base[1]]), layer, depth + 1, color);
           }
         }
+        label = { name: names.get(block.name.toUpperCase()) ?? block.name, at: apply(m, apply(facing(e), [num(e, 10), num(e, 20)])), texts: out.texts.slice(wordsBefore).map((t) => t.text) };
+        out.labels.push(label);
         if (marks.length) {
           // the box lies along the block's own X
           const axes = times(times(m, facing(e)), [cos, sin, -sin, cos, 0, 0]);
@@ -331,7 +351,7 @@ export function readDxf(source: string): Drawing {
   const plan = { ...out, skipped: new Map(out.skipped) };
   for (const block of blocks.values()) {
     if (!ELEVATION.test(block.name)) continue;
-    Object.assign(out, { segments: [], texts: [], hatches: [], inserts: [], arrows: [], triangles: [] });
+    Object.assign(out, { segments: [], texts: [], hatches: [], inserts: [], labels: [], arrows: [], triangles: [] });
     const k = scales.get(block.name) || 1;
     read(block.entities, [k, 0, 0, k, 0, 0], null, 1);
     plan.elevations.push({ name: block.name, segments: out.segments, texts: out.texts });

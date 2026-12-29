@@ -5,12 +5,12 @@ import { commandLine, CommandError, type Command } from './command';
 import { DrawingError, readDxf, type Drawing } from './dxf';
 import { planLines, toDxf } from './export';
 import { canPick, download, fileName, pickOpen, pickSave, write, type FileHandle } from './files';
-import { sampleHouse, slopeArea, type Ask, type Given, type House, type Note, type Opening, type OpeningKind, type P2, type RoofFace, type Wall } from './house';
+import { sampleHouse, slopeArea, type Ask, type Given, type House, type Note, type Opening, type Slab, type OpeningKind, type P2, type RoofFace, type Wall } from './house';
 import { lineLayers, wallLayers, type LayerChoice } from './layers';
 import { moveOpening, reach, toCorner } from './move';
 import { DOOR_HEAD, WINDOW_HEAD, WINDOW_SILL } from './openings';
 import { planPdf } from './pdf';
-import { PROJECT_FILE, readProject, writeProject } from './project';
+import { isProject, PROJECT_ENDINGS, PROJECT_FILE, readProject, writeProject } from './project';
 import { CLOSE, toResid } from './resid';
 import { MAX_PITCH, OFF, roofTop, settle } from './roof';
 import { goodChecks, loadChecks, loadOpenings, loadPitches, matchOpenings, matchPitches, openingToSave, putBack, saveChecks, saveOpenings, savePitches, toSave, type Checks, type SavedOpening, type SavedPitch, type Store } from './saved';
@@ -265,6 +265,49 @@ function openingForm(o: Opening): HTMLElement[] {
   ];
 }
 
+function slabForm(s: Slab): HTMLElement[] {
+  const { above: { name, rl: zero }, step } = s;
+  const top = step?.startsWith('house') ? s.floor : s.level;
+  /** a box, or only the number for the made-up house, which has no drawing to read again */
+  const box = (label: string, id: string, now: string, unit: string, set: Partial<HTMLInputElement>, change: (v: number | undefined) => void) => {
+    if (!doc?.read) return rows([[label, now ? `${now} ${unit}` : '-']]);
+    const input = document.createElement('input');
+    Object.assign(input, { id, type: 'number', value: now, ...set });
+    // emptied, it goes back to the drawing
+    input.addEventListener('change', () => setTimeout(() => change(Number.isNaN(input.valueAsNumber) ? undefined : Math.min(Number(input.max), Math.max(Number(input.min), input.valueAsNumber)))));
+    return field(label, input, unit);
+  };
+  const limit = step?.startsWith('house') ? 5000 : 2000;
+  return [
+    ...rows([['Type', s.kind === 'house' ? 'House slab' : 'Outdoor slab'], ['Area', m2(slabArea([s]))]]),
+    ...box(`Thickness${s.thicknessAssumed ? ' (assumed)' : ''}`, 'slab-thickness', String(s.thickness), 'mm', { min: '50', max: '1000', step: '10' }, (v) => changeSlab('thick', s.place, v)),
+    ...(step ? box(`Top, below ${name}`, 'slab-top', String(-top || 0), 'mm', { min: String(-limit), max: String(limit), step: '5' }, (v) => changeSlab('steps', step, v)) : rows([['Top', 'At the floor']])),
+    // the level and the top go together, so one is changed with the other
+    ...(step && zero === null ? [] : box('Level, RL', 'slab-rl', s.rl === null ? '' : s.rl.toFixed(3), 'm', step ? { min: String(zero! - limit / 1000), max: String(zero! + limit / 1000), step: '0.005' } : { min: '-500', max: '9000', step: '0.005' },
+      (v) => (step ? changeSlab('steps', step, v === undefined ? v : Math.round((zero! - v) * 1000)) : changeSlab('rls', s.place, v)))),
+    ...rows([
+      ...(s.rebate ? [['Rebate', `${Math.round(s.rebate.width)} wide x ${s.rebate.depth} deep${s.rebate.assumed ? ' (assumed)' : ''}`] as [string, string]] : []),
+      ['Top from', s.levelFrom], ['Edge from', s.from],
+    ]),
+  ];
+}
+
+/** A number changed by hand on a slab. It is kept with the answers to the notes, so both show the same. */
+function changeSlab(key: 'thick' | 'steps' | 'rls', place: string, v: number | undefined) {
+  const put = (given: Given) => {
+    const { [place]: _, ...others } = given[key] ?? {};
+    given[key] = v === undefined ? others : { ...others, [place]: v };
+  };
+  const next = structuredClone(checks.given);
+  put(next);
+  if (!readAgain(next)) return;
+  // answers not saved yet stay as they are
+  put(draft.given);
+  setChanged(true);
+  renderNotes();
+  if (!saveChecks(store, openFile, checks)) notice('The change is used but not kept', NOT_KEPT, 'problem');
+}
+
 function renderSelected(message = '') {
   // the boxes are made again after a change, so the one in use gets the keyboard back
   const active = $('selected').contains(document.activeElement) ? document.activeElement!.id : '';
@@ -278,6 +321,7 @@ function drawSelected(message: string) {
   const opening = house?.openings?.find((o) => o.id === selected);
   const face = house?.roof?.faces.find((f) => f.id === selected);
   const parapet = house && parapets(house).find((p) => p.id === selected);
+  const slab = house?.slabs.find((s) => s.id === selected);
   const was = opening && drawn.get(opening);
   const called = was && was.kind !== opening.kind ? `${opening.id}, now ${opening.kind === 'gap' ? 'an open gap' : `a ${opening.kind}`}` : selected;
   title.textContent = selected ? `Selected: ${called}` : 'Selected';
@@ -304,9 +348,11 @@ function drawSelected(message: string) {
     body.append(...openingForm(opening));
   } else if (face) {
     body.append(...roofForm(face));
+  } else if (slab) {
+    body.append(...slabForm(slab));
   } else {
     body.className = 'note';
-    body.textContent = house ? `Click a wall${house.openings ? ', door, window' : ''}${house.roof ? ' or the roof' : ''}.` : 'Nothing to select yet.';
+    body.textContent = house ? `Click a wall${house.openings ? ', door, window' : ''}${house.roof ? ', the roof' : ''}${house.slabs.length ? ' or a slab' : ''}.` : 'Nothing to select yet.';
   }
   $('selected').replaceChildren(title, body);
   const far = opening ? toCorner(opening, corner) : null;
@@ -314,7 +360,7 @@ function drawSelected(message: string) {
     const { u, shift } = opening;
     const [x, y] = opening.sides[corner].face;
     const at = (by: number): [number, number] => [x + u[0] * by, y + u[1] * by];
-    view.measure([at(shift), at(shift + (corner ? far : -far))]);
+    view.measure([at(shift), at(shift + (corner ? far : -far))], house!.walls.find((w) => w.id === opening.wall)?.floor);
   } else if (face?.pitch) view.fall(face, house!.roof!.thickness);
   else view.measure(null);
   if (!opening && !face) return;
@@ -365,6 +411,9 @@ function pitches(faces: RoofFace[]): string {
   return shown + (faces.some((f) => f.assumed) ? ' (assumed)' : '');
 }
 
+const m2 = (v: number) => `${v.toFixed(1)} m\u00b2`;
+const slabArea = (list: Slab[]) => list.reduce((sum, { outline: p }) => sum + Math.abs(p.reduce((s, [x, y], i) => s + x * p[(i + 1) % p.length][1] - p[(i + 1) % p.length][0] * y, 0)) / 2e6, 0);
+
 function renderFound() {
   const h = house;
   const closed = h ? parapets(h).length : 0;
@@ -375,6 +424,10 @@ function renderFound() {
     ['Wall height', h ? mm(h.wallHeight) + (h.heightAssumed ? ' (assumed)' : '') : '-'],
     ['Overall size', h ? `${Math.round(h.length).toLocaleString('en-AU')} x ${mm(h.width)}` : '-'],
     ...(h?.roof ? [['Roof faces', String(h.roof.faces.length)], ['Roof pitch', pitches(h.roof.faces)], ['Top of roof', mm(h.top)]] as [string, string][] : []),
+    ...([['House slab', 'house'], ['Outdoor slab', 'outdoor']] as const).flatMap(([name, kind]): [string, string][] => {
+      const list = h?.slabs.filter((s) => s.kind === kind) ?? [];
+      return list.length ? [[name, m2(slabArea(list))]] : [];
+    }),
   ]));
 }
 
@@ -397,7 +450,7 @@ function readAgain(given: Given): boolean {
   last = [...lastOpenings(h, openings), ...lastPitches(h, faces)];
   keepOpenings();
   keepPitches();
-  if (![...h.walls.filter((w) => w.leaves.length), ...(h.openings ?? []), ...(h.roof?.faces ?? []), ...parapets(h)].some((x) => x.id === selected)) selected = null;
+  if (![...h.walls.filter((w) => w.leaves.length), ...(h.openings ?? []), ...(h.roof?.faces ?? []), ...parapets(h), ...h.slabs].some((x) => x.id === selected)) selected = null;
   view.select(selected);
   view.rebuild(h);
   renderFound();
@@ -414,26 +467,45 @@ let lit: string | null = null;
 
 const noteKey = ({ text, ask }: Note) => (!ask ? text : 'place' in ask ? `${ask.key} ${ask.place}` : ask.key);
 
+/** the ones answered with a yes or no that changes the model */
+type YesNo = Extract<Ask, { key: 'pieces' | 'doors' }>;
+type Value = Exclude<Ask, YesNo>;
+const isYesNo = (ask: Ask): ask is YesNo => ask.key === 'pieces' || ask.key === 'doors';
+
+const valueOf = (ask: Value) => (ask.key === 'steps' ? draft.given.steps?.[ask.place] : draft.given[ask.key]);
+function setValue(ask: Value, v: number | undefined) {
+  if (ask.key !== 'steps') {
+    if (v === undefined) delete draft.given[ask.key];
+    else draft.given[ask.key] = v;
+    return;
+  }
+  const { [ask.place]: _, ...others } = draft.given.steps ?? {};
+  draft.given.steps = v === undefined ? others : { ...others, [ask.place]: v };
+}
+
+/** these can be filled in without a No first */
+const isOpenBox = (ask: Value) => ask.key === 'slabThickness' || ask.key === 'rebateDepth';
+
 /** null until the user has answered */
 function answerTo(note: Note): boolean | null {
   const { ask } = note;
-  if (ask && 'place' in ask) return draft.given[ask.key]?.[ask.place] ?? null;
-  if (ask && draft.given[ask.key] !== undefined) return false;
+  if (ask && isYesNo(ask)) return draft.given[ask.key]?.[ask.place] ?? null;
+  if (ask && valueOf(ask) !== undefined) return false;
   return draft.answers[noteKey(note)] ?? null;
 }
 
 /** Nothing is left to do: it is right, or the right number or answer is given. */
-const settled = (note: Note) => answerTo(note) === true || (answerTo(note) === false && !!note.ask && ('place' in note.ask || draft.given[note.ask.key] !== undefined));
+const settled = (note: Note) => answerTo(note) === true || (answerTo(note) === false && !!note.ask && (isYesNo(note.ask) || valueOf(note.ask) !== undefined));
 
 function answer(note: Note, value: boolean | null) {
   const { ask } = note;
-  if (ask && 'place' in ask) {
+  if (ask && isYesNo(ask)) {
     const places = { ...draft.given[ask.key] };
     if (value === null) delete places[ask.place];
     else places[ask.place] = value;
     draft.given[ask.key] = places;
   } else {
-    if (ask) delete draft.given[ask.key];
+    if (ask) setValue(ask, undefined);
     if (value === null) delete draft.answers[noteKey(note)];
     else draft.answers[noteKey(note)] = value;
   }
@@ -462,6 +534,8 @@ function light(note: Note | null) {
 /** Keeps the answers, and builds the model and the plan again with them. */
 function saveNotes(): boolean {
   if (!unsaved) return true;
+  // a new thickness for all slabs is also for those changed one by one
+  if (draft.given.slabThickness !== checks.given.slabThickness) delete draft.given.thick;
   const next = goodChecks(draft);
   const rebuild = JSON.stringify(next.given) !== JSON.stringify(goodChecks(checks).given);
   if (rebuild && !readAgain(next.given)) {
@@ -488,18 +562,19 @@ function tickBox(id: string, name: string, on: boolean, change: (on: boolean) =>
 }
 
 /** The box for the right number, or the list of units, shown after No. */
-function valueBox(id: string, ask: Exclude<Ask, { place: string }>): HTMLElement {
+function valueBox(id: string, note: Note, ask: Value): HTMLElement {
   const label = document.createElement('label');
   const { key } = ask;
   const take = (v: number | undefined) => {
-    if (v === undefined) delete draft.given[key];
-    else draft.given[key] = v;
-    // emptied, it is still a No
-    draft.answers[key] = false;
+    // the number the app assumes is a Yes; emptied, it is still a No
+    const same = isOpenBox(ask) && v === ask.value;
+    setValue(ask, same ? undefined : v);
+    draft.answers[noteKey(note)] = same;
+    for (const [end, on] of [['yes', same], ['no', !same]] as const) $<HTMLInputElement>(id.replace(/value$/, end)).checked = on;
     unsaved = true;
     renderAnswers();
   };
-  const now = draft.given[key];
+  const now = valueOf(ask);
   if (ask.key === 'unit') {
     const pick = document.createElement('select');
     pick.id = id;
@@ -510,7 +585,7 @@ function valueBox(id: string, ask: Exclude<Ask, { place: string }>): HTMLElement
   }
   const { min, max } = ask;
   const box = document.createElement('input');
-  Object.assign(box, { id, type: 'number', min: String(min), max: String(max), step: key === 'pitch' ? '0.5' : '10', value: String(now ?? ''), placeholder: String(ask.value) });
+  Object.assign(box, { id, type: 'number', min: String(min), max: String(max), step: key === 'pitch' ? '0.5' : '10', value: String(now ?? (isOpenBox(ask) && answerTo(note) !== false ? ask.value : '')), placeholder: String(ask.value) });
   const read = () => (Number.isNaN(box.valueAsNumber) ? undefined : Math.min(max, Math.max(min, box.valueAsNumber)));
   box.addEventListener('input', () => take(read()));
   box.addEventListener('change', () => (box.value = String(read() ?? '')));
@@ -527,7 +602,7 @@ function noteRow(note: Note, i: number): HTMLElement {
   row.setAttribute('role', 'group');
   row.setAttribute('aria-label', text);
   row.append(tickBox(`note-${i}-yes`, 'Yes', now === true, (yes) => answer(note, yes ? true : null)), tickBox(`note-${i}-no`, 'No', now === false, (no) => answer(note, no ? false : null)));
-  if (now === false && ask && !('place' in ask)) row.append(valueBox(`note-${i}-value`, ask));
+  if (ask && !isYesNo(ask) && (now === false || isOpenBox(ask))) row.append(valueBox(`note-${i}-value`, note, ask));
   li.append(text, row);
   const isDoor = ask?.key === 'doors' && now === true;
   if ((now === false && !ask) || isDoor) {
@@ -714,7 +789,7 @@ async function fileJob(name: string, job: () => Promise<void>) {
 const file = $<HTMLInputElement>('file');
 const open = () => fileJob('Open', async () => {
   if (!canPick()) return file.click();
-  const handle = await pickOpen('Drawing or project', '.dxf', '.dwg', PROJECT_FILE);
+  const handle = await pickOpen('Drawing or project', '.dxf', '.dwg', ...PROJECT_ENDINGS);
   if (handle) await openPicked(await handle.getFile(), handle);
 });
 
@@ -728,13 +803,20 @@ const save = (as: boolean) => fileJob('Save', async () => {
     handle = await pickSave('Wall and Roof project', wanted);
     if (!handle) return;
   }
-  const text = writeProject({ name: nameBox.value, source: doc.source, drawing: doc.text, layer: doc.layer, openings: openingsNow(), pitches: pitchesNow(), checks });
+  let grey: object | null = null;
+  try {
+    grey = toResid(house, doc.source).model;
+  } catch (e) {
+    // our own part is still worth saving
+    console.error(e);
+  }
+  const text = writeProject({ name: nameBox.value, source: doc.source, drawing: doc.text, layer: doc.layer, openings: openingsNow(), pitches: pitchesNow(), checks }, grey);
   if (handle) await write(handle, text);
   else download(wanted, text);
   project = { handle };
   shown = handle?.name ?? wanted;
   setChanged(false);
-  notice('Project saved', handle ? handle.name : `${wanted}, in your Downloads folder`);
+  notice('Project saved', `${handle ? handle.name : `${wanted}, in your Downloads folder`}${grey ? '' : '. HCT-ResiD cannot open this one.'}`);
 });
 
 /** Saves an exported file where the user picks. make gives null when it could not be made and has said so. */
@@ -849,11 +931,11 @@ const mayLeave = () => {
 /** Opens a drawing or a saved project. */
 async function openPicked(f: File, handle: FileHandle | null) {
   if (!mayLeave()) return;
-  let name = f.name.replace(/\.[^.]+$/, '');
+  let name = f.name.replace(/(\.hctresid)?\.[^.]+$/i, '');
   try {
     if (/\.dwg$/i.test(f.name)) throw new DrawingError('DWG files cannot be read. In AutoCAD, use Save As and pick DXF, then open that file.');
     const text = await f.text();
-    const saved = f.name.toLowerCase().endsWith(PROJECT_FILE) ? readProject(text) : null;
+    const saved = isProject(f.name) ? readProject(text) : null;
     const drawing = readDxf(saved?.drawing ?? text);
     if (!drawing.segments.length) throw new DrawingError('This file has no straight lines in its model space.');
     doc = { text: saved?.drawing ?? text, source: saved?.source ?? f.name, layer: saved?.layer ?? null };
@@ -917,6 +999,20 @@ $('section-swap').addEventListener('click', () => {
   renderSection();
 });
 $('fit').addEventListener('click', () => view.fit());
+
+// ---- hiding the panel on the right, for a wide view
+const WIDE = 'wall-and-roof:wide';
+function showSide(on: boolean) {
+  document.body.classList.toggle('wide', !on);
+  try {
+    localStorage.setItem(WIDE, on ? '' : 'yes');
+  } catch { /* it opens as usual the next time */ }
+}
+$('side-close').addEventListener('click', () => { showSide(false); $('side-open').focus(); });
+$('side-open').addEventListener('click', () => { showSide(true); $('side-close').focus(); });
+try {
+  document.body.classList.toggle('wide', localStorage.getItem(WIDE) === 'yes');
+} catch { /* no storage: the panel is shown */ }
 
 view.onSelect = (id) => {
   light(null);

@@ -28,7 +28,7 @@ export const OFF = 50;
 
 const dot = (a: P2, b: P2) => a[0] * b[0] + a[1] * b[1];
 const minus = (a: P2, b: P2): P2 => [a[0] - b[0], a[1] - b[1]];
-const far = (a: P2, b: P2) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+export const far = (a: P2, b: P2) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 const unitOf = (v: P2): P2 => {
   const long = Math.hypot(v[0], v[1]) || 1;
   return [v[0] / long, v[1] / long];
@@ -37,9 +37,9 @@ const steep = (pitch: number) => Math.tan((pitch * Math.PI) / 180);
 const mm = (v: number) => Math.round(v).toLocaleString('en-AU');
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-const areaOf = (p: P2[]) => p.reduce((sum, [x, y], i) => sum + x * p[(i + 1) % p.length][1] - p[(i + 1) % p.length][0] * y, 0) / 2;
-const sides = (p: P2[]) => p.map((a, i): [P2, P2] => [a, p[(i + 1) % p.length]]);
-const isIn = (p: P2, loop: P2[]) => sides(loop).reduce((odd, [a, b]) => (a[1] > p[1] !== b[1] > p[1] && p[0] < a[0] + ((b[0] - a[0]) * (p[1] - a[1])) / (b[1] - a[1]) ? !odd : odd), false);
+export const areaOf = (p: P2[]) => p.reduce((sum, [x, y], i) => sum + x * p[(i + 1) % p.length][1] - p[(i + 1) % p.length][0] * y, 0) / 2;
+export const sides = (p: P2[]) => p.map((a, i): [P2, P2] => [a, p[(i + 1) % p.length]]);
+export const isIn = (p: P2, loop: P2[]) => sides(loop).reduce((odd, [a, b]) => (a[1] > p[1] !== b[1] > p[1] && p[0] < a[0] + ((b[0] - a[0]) * (p[1] - a[1])) / (b[1] - a[1]) ? !odd : odd), false);
 
 /** Points spread over the inside of an area. */
 function spread(loop: P2[]): P2[] {
@@ -61,8 +61,8 @@ const wideEnough = (loop: P2[]) => {
   return area >= MIN_AREA && (2 * area) / sides(loop).reduce((sum, [a, b]) => sum + far(a, b), 0) >= MIN_WIDTH;
 };
 
-/** Every closed area between lines that touch or cross. */
-function closedAreas(lines: [P2, P2][]): P2[][] {
+/** Every closed area between lines that touch or cross, anticlockwise. Areas side by side have the same corners along the line they share. */
+export function cells(lines: [P2, P2][]): P2[][] {
   const nodes: P2[] = [];
   const node = (p: P2) => {
     const i = nodes.findIndex((q) => far(p, q) <= SAME);
@@ -106,8 +106,12 @@ function closedAreas(lines: [P2, P2][]): P2[][] {
     }
     if (loop.length > 2 && areaOf(loop) > 0) out.push(loop);
   }
+  return out;
+}
+
+function closedAreas(lines: [P2, P2][]): P2[][] {
   // Lines that touch nothing else make areas inside others: an outline drawn twice, or a skylight.
-  let kept = out.filter(wideEnough);
+  let kept = cells(lines).filter(wideEnough);
   for (const big of [...kept].sort((a, b) => areaOf(b) - areaOf(a))) {
     const inside = kept.filter((x) => x !== big && areaOf(x) < areaOf(big) && shareIn(x, big) > 0.95);
     if (!inside.length || !kept.includes(big)) continue;
@@ -289,7 +293,7 @@ export function settle(roof: Roof, wallTop: number): number {
   return Math.max(0, ...joints.flatMap((j) => [j.from, j.to].map((p) => Math.abs(apart(j, p)))));
 }
 
-export const roofTop = (roof: Roof) => Math.max(...roof.faces.flatMap((f) => f.under.map((p) => p[2]))) + roof.thickness;
+export const roofTop = (roof: Roof) => Math.max(...roof.faces.flatMap((f) => f.under.map((p) => p[2] + f.floor))) + roof.thickness;
 
 /** A face seen edge-on in an elevation shows as a sloping line: its pitch, and the height of a point on it. */
 function onElevation(plan: P2[], down: P2, views: Placed[], unit: number, wallTop: number): { name: string; pitch: number; at: P2; z: number } | null {
@@ -417,7 +421,7 @@ export function readRoof(d: Drawing, local: (p: P2) => P2, unit: number, walls: 
     const measured = seen[i]?.pitch ?? usual(part[i]);
     if (text && seen[i] && Math.abs(text.value - seen[i]!.pitch) > 1) differ.push(`Roof ${i + 1} (${text.value}\u00b0, ${seen[i]!.pitch}\u00b0 on ${seen[i]!.name})`);
     const [pitch, from] = text ? [text.value, 'Text'] : measured !== null ? [measured, 'Elevation'] : shared !== null ? [shared, 'Text for the whole roof'] : given.pitch !== undefined ? [given.pitch, GIVEN] : [DEFAULT_PITCH, 'Assumed'];
-    return { id: `Roof ${i + 1}`, plan, pitch, from, assumed: from === 'Assumed', down: downs[i], downAssumed: !down, under: [] };
+    return { id: `Roof ${i + 1}`, plan, pitch, from, assumed: from === 'Assumed', down: downs[i], downAssumed: !down, under: [], floor: 0 };
   });
   if (differ.length) notes.push({ text: `Pitch in the text is not the pitch on the elevation, the text is used: ${differ.join(', ')}.`, on: differ.map((t) => t.split(' (')[0]) });
 

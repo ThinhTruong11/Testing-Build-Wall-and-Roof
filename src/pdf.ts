@@ -30,7 +30,8 @@ export function planPdf(h: House, name: string): string {
   const page = [
     '0.85 0.87 0.88 rg', ...fill([...h.walls.flatMap((v) => v.leaves), ...openings.flatMap((o) => o.filler)].map(outline)),
     '0.84 0.92 0.96 rg', ...fill(openings.filter((o) => o.kind === 'window').map((o) => outline(acrossWall(o.solid)))),
-    '1 J 1 j 0.5 w 0.16 0.48 0.66 RG', ...draw(LAYERS.opening),
+    '1 J 1 j 0.35 w 0.55 0.6 0.63 RG', ...draw(LAYERS.slab),
+    '0.5 w 0.16 0.48 0.66 RG', ...draw(LAYERS.opening),
     '0.7 w 0.11 0.15 0.17 RG', ...draw(LAYERS.wall),
     '0.11 0.15 0.17 rg', words(14, 16, name), words(9, 10, `Floor plan, scale 1:${scale} at A3. For layout only. Nothing here is design checked.`),
   ].join('\n');

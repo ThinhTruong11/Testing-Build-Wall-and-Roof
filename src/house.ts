@@ -1,5 +1,7 @@
 // A house as it is shown: walls made of leaves, and a roof when there is one. All sizes are in
-// millimetres, X along the length, Y along the width, Z up, with the floor level at 0. No drawing code here.
+// millimetres, X along the length, Y along the width, Z up, with the floor level at 0. A drawing can have more
+// than one house, each with a floor of its own: heights are from that floor, and `floor` tells how high it is
+// from the first house's. No drawing code here.
 
 export type RoofShape = 'gable' | 'hip' | 'skillion' | 'flat';
 export type P2 = [number, number];
@@ -15,6 +17,8 @@ export interface Leaf {
   thickness: number;
   /** height of its underside: 0 on the floor, more above a door or window */
   base: number;
+  /** an outdoor slab runs in under it, so a door here has none of it below */
+  overStep?: boolean;
   stations: Station[];
 }
 
@@ -79,7 +83,8 @@ export function acrossWall(solid: Leaf[]): Leaf {
 /** The wall left under and over an opening. */
 export function wallAround(solid: Leaf[], sill: number, head: number): Leaf[] {
   const top = Math.max(0, ...solid.flatMap((l) => l.stations.map((s) => s.top)));
-  return [...(sill > 1 ? between(solid, 0, sill) : []), ...(top - head > 1 ? between(solid, head, top) : [])];
+  // brick in a slab rebate starts below the floor, also under a door
+  return [...solid.filter((l) => sill - l.base > 1 && (sill > 1 || !l.overStep)).flatMap((l) => between([l], l.base, sill)), ...(top - head > 1 ? between(solid, head, top) : [])];
 }
 
 export interface Wall {
@@ -98,6 +103,8 @@ export interface Wall {
   out: P2 | null;
   /** a short piece standing alone, which may be a stray line */
   check: boolean;
+  /** the floor of its house */
+  floor: number;
 }
 
 /** One flat sloping part of a roof. */
@@ -116,6 +123,8 @@ export interface RoofFace {
   downAssumed: boolean;
   /** the underside, corner by corner as in plan */
   under: P3[];
+  /** the floor of its house */
+  floor: number;
 }
 
 /** A line where two faces meet, by their places in the list. */
@@ -150,6 +159,14 @@ export interface Given {
   pitch?: number;
   /** the roof surface above the top of the walls */
   roofAbove?: number;
+  slabThickness?: number;
+  /** slabs with a thickness of their own, by their place */
+  thick?: Record<string, number>;
+  /** the level of the first house's slab, in metres, by its place */
+  rls?: Record<string, number>;
+  rebateDepth?: number;
+  /** how far a slab is below the floor, or a whole house below the first one, by its place */
+  steps?: Record<string, number>;
   /** short pieces that are a wall, or are not, by their place */
   pieces?: Record<string, boolean>;
   /** gaps with nothing written by them that are a door, or are not, by their place */
@@ -157,7 +174,8 @@ export interface Given {
 }
 /** What is asked, when it is more than yes or no: value is what the app assumes, and the user fills in another after No. */
 export type Ask =
-  | { key: 'wallHeight' | 'pitch' | 'roofAbove'; name: string; value: number; min: number; max: number }
+  | { key: 'wallHeight' | 'pitch' | 'roofAbove' | 'slabThickness' | 'rebateDepth'; name: string; value: number; min: number; max: number }
+  | { key: 'steps'; place: string; name: string; value: number; min: number; max: number }
   | { key: 'unit'; value: number }
   | { key: 'pieces' | 'doors'; place: string };
 /** Something to check, answered yes or no. Fix tells what to do when it is wrong. */
@@ -169,6 +187,35 @@ export interface Note {
   on?: string[];
 }
 
+export interface Slab {
+  id: string;
+  /** outdoor: a porch, alfresco or patio, outside the walls */
+  kind: 'house' | 'outdoor';
+  /** the whole of it from above, anticlockwise */
+  outline: P2[];
+  /** as built: a rebate is a part of its own, lower than the rest */
+  parts: { outline: P2[]; holes: P2[][]; top: number }[];
+  /** its top: 0 is the floor, less is lower */
+  level: number;
+  /** the floor of its house */
+  floor: number;
+  /** what the level was read from */
+  levelFrom: string;
+  /** the level written on the drawing, in metres */
+  rl: number | null;
+  thickness: number;
+  thicknessAssumed: boolean;
+  /** lower along the edge, for the brick or Hebel to stand in */
+  rebate: { width: number; depth: number; assumed: boolean } | null;
+  /** the layer its edge is on, or the walls */
+  from: string;
+  /** where changes by hand are kept in Given: step is null for the slab all others are measured from */
+  place: string;
+  step: string | null;
+  /** what its top is measured from, and the level of that in metres */
+  above: { name: string; rl: number | null };
+}
+
 export interface House {
   length: number;
   width: number;
@@ -176,8 +223,7 @@ export interface House {
   /** null when they were not looked for */
   openings: Opening[] | null;
   roof: Roof | null;
-  /** a plain slab under the whole house */
-  slab: boolean;
+  slabs: Slab[];
   wallHeight: number;
   /** the height is a guess, as the drawing does not give it */
   heightAssumed: boolean;
@@ -219,7 +265,7 @@ function sampleWalls(h: Sizes): Wall[] {
     });
     return {
       id, kind: 'Sample wall', from: null, length: Math.hypot(b[0] - a[0], b[1] - a[1]), thickness: t,
-      top: Math.max(...stations.map((s) => s.top)), layers: [{ material: 'plain', thickness: t }], leaves: [{ material: 'plain', thickness: t, base: 0, stations }], out: null, check: false,
+      top: Math.max(...stations.map((s) => s.top)), layers: [{ material: 'plain', thickness: t }], leaves: [{ material: 'plain', thickness: t, base: 0, stations }], out: null, check: false, floor: 0,
     };
   };
   return [
@@ -256,8 +302,10 @@ function roofFaces(h: Sizes): P3[][] {
 export function sampleHouse(roof: RoofShape = 'gable'): House {
   const h: Sizes = { length: 12000, width: 8000, wallHeight: 2700, wallThickness: 250, roof, pitch: 22.5, eaves: 450 };
   const faces = roofFaces(h);
+  const floor: P2[] = [[0, 0], [h.length, 0], [h.length, h.width], [0, h.width]];
   return {
-    length: h.length, width: h.width, walls: sampleWalls(h), openings: null, slab: true,
+    length: h.length, width: h.width, walls: sampleWalls(h), openings: null,
+    slabs: [{ id: 'Slab 1', kind: 'house', outline: floor, parts: [{ outline: floor, holes: [], top: 0 }], level: 0, floor: 0, levelFrom: 'Made up', rl: null, thickness: SLAB_THICKNESS, thicknessAssumed: false, rebate: null, from: 'Made up', place: '', step: null, above: { name: 'the floor', rl: null } }],
     roof: {
       thickness: ROOF_THICKNESS, above: ROOF_THICKNESS, joints: null, part: faces.map(() => 0), known: [], walls: [],
       faces: faces.map((under, i): RoofFace => {
@@ -266,7 +314,7 @@ export function sampleHouse(roof: RoofShape = 'gable'): House {
         const [u, v] = [[b[0] - a[0], b[1] - a[1], b[2] - a[2]], [c[0] - a[0], c[1] - a[1], c[2] - a[2]]];
         const fall = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2]];
         const long = Math.hypot(fall[0], fall[1]) || 1;
-        return { id: `Roof ${i + 1}`, plan: under.map(([x, y]): P2 => [x, y]), pitch: h.roof === 'flat' ? 0 : h.pitch, from: 'Made up', assumed: false, down: [fall[0] / long, fall[1] / long], downAssumed: false, under };
+        return { id: `Roof ${i + 1}`, plan: under.map(([x, y]): P2 => [x, y]), pitch: h.roof === 'flat' ? 0 : h.pitch, from: 'Made up', assumed: false, down: [fall[0] / long, fall[1] / long], downAssumed: false, under, floor: 0 };
       }),
     },
     wallHeight: h.wallHeight, heightAssumed: false, notes: [],

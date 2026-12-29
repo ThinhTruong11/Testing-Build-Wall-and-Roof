@@ -2,12 +2,12 @@
 // text that holds them. In mm, with 0,0 at the front left corner of the house.
 import { acrossWall, type House, type Leaf, type P2 } from './house.ts';
 
-export const LAYERS = { wall: 'GENERIC-WALL', opening: 'GENERIC-OPENING', roof: 'GENERIC-ROOF' } as const;
+export const LAYERS = { wall: 'GENERIC-WALL', opening: 'GENERIC-OPENING', roof: 'GENERIC-ROOF', slab: 'GENERIC-Slab' } as const;
 type Layer = (typeof LAYERS)[keyof typeof LAYERS];
 export interface PlanLine { layer: Layer; a: P2; b: P2 }
 
 /** AutoCAD colour numbers */
-const COLORS: Record<Layer, number> = { 'GENERIC-WALL': 7, 'GENERIC-OPENING': 4, 'GENERIC-ROOF': 11 };
+const COLORS: Record<Layer, number> = { 'GENERIC-WALL': 7, 'GENERIC-OPENING': 4, 'GENERIC-ROOF': 11, 'GENERIC-Slab': 252 };
 /** lines closer than this (mm) are one */
 const SAME = 0.5;
 
@@ -47,6 +47,8 @@ export function planLines(h: House): PlanLine[] {
     // an open gap has nothing in it; the layers of the wall run on under a window
     [LAYERS.opening, openings.filter((o) => o.kind !== 'gap').flatMap((o) => [...outline(acrossWall(o.solid)), ...(o.kind === 'window' ? o.solid.flatMap(outline) : [])])],
     [LAYERS.roof, (h.roof?.faces ?? []).flatMap((f) => loop(f.plan))],
+    // the edge, and the edge of the rebate inside it
+    [LAYERS.slab, h.slabs.flatMap((s) => [loop(s.outline), ...s.parts.flatMap((p) => [loop(p.outline), ...p.holes.map(loop)])].flat())],
   ];
   return parts.flatMap(([layer, lines]) => tidy(lines).map(([a, b]) => ({ layer, a, b })));
 }

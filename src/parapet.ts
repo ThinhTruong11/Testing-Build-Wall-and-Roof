@@ -137,7 +137,7 @@ export function parapets(h: House): Parapet[] {
   if (!h.roof?.joints) return [];
   const { faces } = h.roof;
   const outer = new Map(h.walls.filter((w) => w.out).map((w): [string, Wall] => [w.id, w]));
-  const whole = (l: Leaf) => l.base === 0;
+  const whole = (l: Leaf) => l.base <= 0;
   const loops = [...outer.values()].flatMap((w) => w.leaves.filter(whole).map((l) => {
     const [a, b] = [l.stations[0], l.stations[l.stations.length - 1]];
     return { u: [w.out![1], -w.out![0]] as P2, loop: [a.p, b.p, b.q, a.q] };
@@ -153,7 +153,7 @@ export function parapets(h: House): Parapet[] {
     const outside = Math.max(...leaves.map(place));
     return leaves.flatMap((l) => {
       const isOutside = place(l) > outside - 10;
-      return upToRoof(isOutside ? overCorner(l, loops) : l, out, faces).map((leaf): Part => ({ ...leaf, wall, outside: isOutside }));
+      return upToRoof(isOutside ? overCorner(l, loops) : l, out, faces.filter((f) => f.floor === wall.floor)).map((leaf): Part => ({ ...leaf, wall, outside: isOutside }));
     });
   });
   // each inner layer goes with the outside layer it stands behind

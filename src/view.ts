@@ -162,23 +162,31 @@ export class HouseView {
   }
 
   private build(h: House) {
+    const floorOf = new Map(h.walls.map((w) => [w.id, w.floor]));
     // a layer can be used up by a door moved right into the corner
     const left = ({ stations: s }: Leaf) => Math.hypot(s[s.length - 1].p[0] - s[0].p[0], s[s.length - 1].p[1] - s[0].p[1]) > 1;
-    for (const w of h.walls) for (const leaf of w.leaves) if (left(leaf)) this.add('walls', w.id, leafGeometry(leaf), leafMaterials[leaf.material]);
+    for (const w of h.walls) for (const leaf of w.leaves) if (left(leaf)) this.add('walls', w.id, leafGeometry(leaf), leafMaterials[leaf.material], w.floor);
     for (const o of h.openings ?? []) {
-      for (const leaf of o.leaves) this.add('walls', o.id, leafGeometry(leaf), leafMaterials[leaf.material], leaf.base > 0 ? 'over' : 'under');
-      for (const leaf of o.filler) this.add('walls', o.wall, leafGeometry(leaf), leafMaterials[leaf.material]);
-      const pane = new THREE.Mesh(leafGeometry(between([acrossWall(o.solid)], o.sill, o.head)[0]), paneMaterial);
+      const floor = floorOf.get(o.wall) ?? 0;
+      for (const leaf of o.leaves) this.add('walls', o.id, leafGeometry(leaf), leafMaterials[leaf.material], floor, leaf.base > 0 || o.sill <= 1 ? 'over' : 'under');
+      for (const leaf of o.filler) this.add('walls', o.wall, leafGeometry(leaf), leafMaterials[leaf.material], floor);
+      const pane = new THREE.Mesh(leafGeometry(between([acrossWall(o.solid)], o.sill, o.head)[0]).translate(0, 0, floor * MM), paneMaterial);
       pane.userData = { id: o.id };
       this.panes.add(pane);
     }
     // not on the floor plan, where it would darken the wall below
-    for (const { id, leaves } of parapets(h)) for (const leaf of leaves) this.add('walls', id, leafGeometry(leaf), leafMaterials[leaf.material], 'over');
-    for (const f of h.roof?.faces ?? []) this.add('roof', f.id, roofGeometry(f, h.roof!.thickness), materials.roof);
-    if (!h.slab) return;
-    const slab = new THREE.BoxGeometry(h.length * MM, h.width * MM, SLAB_THICKNESS * MM);
-    slab.translate((h.length * MM) / 2, (h.width * MM) / 2, (-SLAB_THICKNESS * MM) / 2);
-    this.add('slab', 'Slab', slab, materials.slab);
+    for (const { id, leaves, wall } of parapets(h)) for (const leaf of leaves) this.add('walls', id, leafGeometry(leaf), leafMaterials[leaf.material], wall.floor, 'over');
+    for (const f of h.roof?.faces ?? []) this.add('roof', f.id, roofGeometry(f, h.roof!.thickness), materials.roof, f.floor);
+    const flat = (p: P2[]) => p.map(([x, y]) => new THREE.Vector2(x * MM, y * MM));
+    // the ground is just under the lowest slab
+    this.groups.grid.position.z = Math.min(0, ...h.slabs.flatMap((s) => s.parts.map((p) => s.floor + p.top - s.thickness + SLAB_THICKNESS))) * MM;
+    for (const s of h.slabs) for (const { outline, holes, top } of s.parts) {
+      const shape = new THREE.Shape(flat(outline));
+      shape.holes = holes.map((l) => new THREE.Path(flat(l)));
+      const solid = new THREE.ExtrudeGeometry(shape, { depth: s.thickness * MM, bevelEnabled: false });
+      solid.translate(0, 0, (top - s.thickness) * MM);
+      this.add('slab', s.id, solid, materials.slab, s.floor);
+    }
   }
 
   select(id: string | null) {
@@ -194,7 +202,7 @@ export class HouseView {
 
   private paintLights() {
     this.lights.clear();
-    for (const g of [this.groups.walls, this.groups.roof, this.panes]) g.children.forEach((o, i) => {
+    for (const g of [this.groups.walls, this.groups.roof, this.groups.slab, this.panes]) g.children.forEach((o, i) => {
       if (!(o instanceof THREE.Mesh) || !this.lit.has(o.userData.id)) return;
       // these share their shapes with the model, so there is nothing of their own to dispose of
       const mesh = new THREE.Mesh(o.geometry, litMaterial);
@@ -209,13 +217,13 @@ export class HouseView {
   }
 
   /** A line on the floor between two points, with a tick at each end; null takes it away. */
-  measure(line: [P2, P2] | null) {
+  measure(line: [P2, P2] | null, floor = 0) {
     const pos: number[] = [];
     if (line) {
       const [[ax, ay], [bx, by]] = line;
       const long = Math.hypot(bx - ax, by - ay) || 1;
       const [tx, ty] = [(-(by - ay) / long) * 120, ((bx - ax) / long) * 120];
-      for (const [x, y] of [[ax, ay], [bx, by], [ax - tx, ay - ty], [ax + tx, ay + ty], [bx - tx, by - ty], [bx + tx, by + ty]]) pos.push(x * MM, y * MM, 0.01);
+      for (const [x, y] of [[ax, ay], [bx, by], [ax - tx, ay - ty], [ax + tx, ay + ty], [bx - tx, by - ty], [bx + tx, by + ty]]) pos.push(x * MM, y * MM, floor * MM + 0.01);
     }
     this.ruler.geometry.dispose();
     this.ruler.geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
@@ -234,7 +242,7 @@ export class HouseView {
     const steep = Math.tan((f.pitch * Math.PI) / 180);
     const at = (along: number, side: number): number[] => {
       const [x, y] = [mid[0] + f.down[0] * along - f.down[1] * side, mid[1] + f.down[1] * along + f.down[0] * side];
-      return [x, y, z0 + thickness + 30 - steep * ((x - x0) * f.down[0] + (y - y0) * f.down[1])].map((v) => v * MM);
+      return [x, y, z0 + f.floor + thickness + 30 - steep * ((x - x0) * f.down[0] + (y - y0) * f.down[1])].map((v) => v * MM);
     };
     this.ruler.geometry.dispose();
     this.ruler.geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([at(-500, 0), at(500, 0), at(500, 0), at(250, 150), at(500, 0), at(250, -150)].flat(), 3));
@@ -374,7 +382,8 @@ export class HouseView {
     return c;
   }
 
-  private add(part: Part, id: string, geometry: THREE.BufferGeometry, base: THREE.Material, at: 'over' | 'under' | null = null) {
+  private add(part: Part, id: string, geometry: THREE.BufferGeometry, base: THREE.Material, floor: number, at: 'over' | 'under' | null = null) {
+    geometry.translate(0, 0, floor * MM);
     const mesh = new THREE.Mesh(geometry, base);
     const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geometry, 5), edgeMaterial);
     mesh.userData = { id, base, at };
@@ -425,7 +434,7 @@ export class HouseView {
   }
 
   private pick(e: PointerEvent): string | null {
-    const meshes = [this.groups.walls, this.groups.roof, this.panes].filter((g) => g.visible).flatMap((g) => g.children.filter((o) => o instanceof THREE.Mesh && o.visible));
+    const meshes = [this.groups.walls, this.groups.roof, this.groups.slab, this.panes].filter((g) => g.visible).flatMap((g) => g.children.filter((o) => o instanceof THREE.Mesh && o.visible));
     // not the part that is cut away
     const plane = this.section && this.tab === '3d' ? clipPlane(this.section) : null;
     return this.ray(e).intersectObjects(meshes, false).find((h) => !plane || plane.distanceToPoint(h.point) >= 0)?.object.userData.id ?? null;

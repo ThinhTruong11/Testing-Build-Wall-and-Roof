@@ -39,7 +39,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: roun
 #export-dwg { border-top-color: var(--line); border-radius: 0 0 4px 4px; }
 .menu kbd { color: var(--soft); font: inherit; font-size: 12px; }
 
-.tools { grid-area: tools; background: var(--panel); border-bottom: 1px solid var(--line); }
+.tools { grid-area: tools; position: relative; background: var(--panel); border-bottom: 1px solid var(--line); }
 
 .viewport { grid-area: view; position: relative; overflow: hidden; min-width: 0; }
 .viewport canvas { display: block; position: absolute; inset: 0; touch-action: none; }
@@ -109,9 +109,14 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: roun
 .primary { padding: 6px 14px; background: var(--accent); color: #fff; }
 .primary:hover:not(:disabled) { background: #963022; }
 
-.side { grid-area: side; overflow-y: auto; background: var(--panel); border-left: 1px solid var(--line); }
+.side { grid-area: side; position: relative; overflow-y: auto; background: var(--panel); border-left: 1px solid var(--line); }
 .side section { padding: 12px 16px; border-bottom: 1px solid var(--line); }
 #selected { min-height: 112px; }
+#selected h2 { padding-right: 32px; }
+.fold { position: absolute; top: 8px; right: 12px; display: grid; padding: 5px; background: var(--panel); border-color: var(--line); }
+/* the panel is hidden, for a wide view */
+body.wide { grid-template-columns: minmax(0, 1fr) 0; }
+body.wide .side, body:not(.wide) #side-open { display: none; }
 h2 { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
 dl { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; margin: 0; }
 dt { color: var(--soft); }
@@ -129,13 +134,14 @@ dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
 #coords { margin-left: auto; font-variant-numeric: tabular-nums; }
 
 @media (max-width: 900px) {
-  body { grid-template-columns: minmax(0, 1fr) 248px; }
+  body:not(.wide) { grid-template-columns: minmax(0, 1fr) 248px; }
   .bar { gap: 8px; padding: 0 12px; }
   .side section { padding: 12px; }
 }
 
 @media (max-width: 600px) {
   body { height: auto; min-height: 100dvh; grid-template: 'bar' auto 'tools' 56px 'view' 60vh 'show' auto 'status' 40px 'side' auto / minmax(0, 1fr); }
+  body.wide, body:not(.wide) { grid-template-columns: minmax(0, 1fr); }
   .bar { flex-wrap: wrap; gap: 8px; padding: 8px 12px; }
   .name { flex: 1; }
   .fit { inset: 12px auto auto 12px; }
