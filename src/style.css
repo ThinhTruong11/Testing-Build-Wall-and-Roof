@@ -71,6 +71,12 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: roun
 .empty h1 { margin: 0; font-size: 22px; font-weight: 600; overflow-wrap: anywhere; }
 .empty p { margin: 0 0 8px; max-width: 44ch; color: var(--soft); }
 .empty div { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.empty form { display: flex; gap: 8px; pointer-events: auto; }
+.empty form[hidden] { display: none; }
+.empty select { max-width: 260px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
+.notes { margin: 8px 0; padding-left: 16px; color: var(--soft); overflow-wrap: anywhere; }
+.notes li + li { margin-top: 4px; }
+.notes:empty { display: none; }
 .empty .open { background: var(--panel); }
 .primary { padding: 6px 14px; background: var(--accent); color: #fff; }
 .primary:hover:not(:disabled) { background: #963022; }

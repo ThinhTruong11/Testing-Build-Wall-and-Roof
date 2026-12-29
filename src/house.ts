@@ -1,44 +1,72 @@
-// A house: its sizes and the wall and roof shapes worked out from them. Until drawings are read, the
-// only house is a made-up sample. All sizes are in millimetres,
-// X along the length, Y along the width, Z up, with the floor level at 0. No drawing code here.
+// A house as it is shown: walls made of leaves, and a roof when there is one. All sizes are in
+// millimetres, X along the length, Y along the width, Z up, with the floor level at 0. No drawing code here.
 
 export type RoofShape = 'gable' | 'hip' | 'skillion' | 'flat';
 export type P2 = [number, number];
 export type P3 = [number, number, number];
+export type Material = 'plain' | 'brick' | 'hebel' | 'timber';
 
-export interface House {
-  length: number;
-  width: number;
-  wallHeight: number;
-  wallThickness: number;
-  roof: RoofShape;
-  pitch: number;
-  eaves: number;
+/** A place along a leaf: a point on each of its two faces, and the height of its top there. */
+export interface Station { p: P2; q: P2; top: number }
+
+/** One layer of a wall. A wall that is not split has one. */
+export interface Leaf {
+  material: Material;
+  thickness: number;
+  stations: Station[];
 }
 
 export interface Wall {
   id: string;
-  /** ends of the outside face in plan */
-  a: P2;
-  b: P2;
-  /** plan direction from the outside face to the inside face */
-  inward: P2;
+  kind: string;
+  /** what told the kind apart */
+  from: 'hatch' | 'thickness' | null;
   length: number;
-  /** outline of the wall seen from the side: distance along it, height */
-  outline: P2[];
+  thickness: number;
+  top: number;
+  /** from the outside in, where the outside is known */
+  leaves: Leaf[];
+  /** a short piece standing alone, which may be a stray line */
+  check: boolean;
+}
+
+export interface Roof {
+  shape: RoofShape;
+  pitch: number;
+  eaves: number;
+  /** m2 on the slope */
+  area: number;
+  /** the underside: flat polygons, anticlockwise seen from above */
+  faces: P3[][];
+}
+
+export interface House {
+  length: number;
+  width: number;
+  walls: Wall[];
+  /** gaps in the walls; null when they were not looked for */
+  openings: number | null;
+  roof: Roof | null;
+  /** a plain slab under the whole house */
+  slab: boolean;
+  wallHeight: number;
+  /** the height is a guess, as the drawing does not give it */
+  heightAssumed: boolean;
+  /** the highest point above the floor */
+  top: number;
+  /** what the user should know about how the drawing was read */
+  notes: string[];
 }
 
 export const ROOF_THICKNESS = 200;
 export const SLAB_THICKNESS = 100;
 
-export const sampleHouse = (): House => ({
-  length: 12000, width: 8000, wallHeight: 2700, wallThickness: 250, roof: 'gable', pitch: 22.5, eaves: 450,
-});
+interface Sizes { length: number; width: number; wallHeight: number; wallThickness: number; roof: RoofShape; pitch: number; eaves: number }
 
-const slope = (h: House) => (h.roof === 'flat' ? 0 : Math.tan((h.pitch * Math.PI) / 180));
+const slope = (h: Sizes) => (h.roof === 'flat' ? 0 : Math.tan((h.pitch * Math.PI) / 180));
 
 /** Height of the underside of the roof above a point in plan. The ridge runs along the longer side. */
-export function roofUnderside(h: House, x: number, y: number): number {
+function roofUnderside(h: Sizes, x: number, y: number): number {
   const long = h.length >= h.width;
   const [across, span] = long ? [y, h.width] : [x, h.length];
   const run = {
@@ -51,18 +79,19 @@ export function roofUnderside(h: House, x: number, y: number): number {
 }
 
 /** Four walls. The two across the length run right through; the other two fit between them. */
-export function walls(h: House): Wall[] {
+function sampleWalls(h: Sizes): Wall[] {
   const { length: L, width: W, wallThickness: t } = h;
   const make = (id: string, a: P2, b: P2, inward: P2): Wall => {
-    const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
-    const top = (s: number): P2 => {
-      const x = a[0] + ((b[0] - a[0]) * s) / length;
-      const y = a[1] + ((b[1] - a[1]) * s) / length;
+    const stations = [0, 0.5, 1].map((s): Station => {
+      const p: P2 = [a[0] + (b[0] - a[0]) * s, a[1] + (b[1] - a[1]) * s];
+      const q: P2 = [p[0] + inward[0] * t, p[1] + inward[1] * t];
       // the lower of the two faces, so the wall never pokes through the roof
-      const z = Math.min(roofUnderside(h, x, y), roofUnderside(h, x + inward[0] * t, y + inward[1] * t));
-      return [s, z];
+      return { p, q, top: Math.min(roofUnderside(h, ...p), roofUnderside(h, ...q)) };
+    });
+    return {
+      id, kind: 'Sample wall', from: null, length: Math.hypot(b[0] - a[0], b[1] - a[1]), thickness: t,
+      top: Math.max(...stations.map((s) => s.top)), leaves: [{ material: 'plain', thickness: t, stations }], check: false,
     };
-    return { id, a, b, inward, length, outline: [[0, 0], [length, 0], top(length), top(length / 2), top(0)] };
   };
   return [
     make('W1', [t, 0], [L - t, 0], [0, 1]),
@@ -73,7 +102,7 @@ export function walls(h: House): Wall[] {
 }
 
 /** The sloping faces of the roof (underside), each a flat polygon, anticlockwise seen from above. */
-export function roofFaces(h: House): P3[][] {
+function roofFaces(h: Sizes): P3[][] {
   const { length: L, width: W, eaves: e } = h;
   const at = (x: number, y: number): P3 => [x, y, roofUnderside(h, x, y)];
   const [x0, x1, y0, y1] = [-e, L + e, -e, W + e];
@@ -94,14 +123,15 @@ export function roofFaces(h: House): P3[][] {
     : [[c00, c10, r0], [c10, c11, r1, r0], [c11, c01, r1], [c01, c00, r0, r1]];
 }
 
-/** Area on the slope (m2) and the top of the roof (mm above the floor). */
-export function quantities(h: House) {
-  const plan = (h.length + 2 * h.eaves) * (h.width + 2 * h.eaves);
+/** A made-up house, to see what a rebuilt one will look like. */
+export function sampleHouse(roof: RoofShape = 'gable'): House {
+  const h: Sizes = { length: 12000, width: 8000, wallHeight: 2700, wallThickness: 250, roof, pitch: 22.5, eaves: 450 };
   const faces = roofFaces(h);
+  const area = ((h.length + 2 * h.eaves) * (h.width + 2 * h.eaves) * Math.hypot(1, slope(h))) / 1e6;
   return {
-    floorArea: (h.length * h.width) / 1e6,
-    roofArea: (plan * Math.hypot(1, slope(h))) / 1e6,
-    wallLength: walls(h).reduce((sum, w) => sum + w.length, 0) / 1000,
-    roofTop: Math.max(...faces.flat().map((p) => p[2])) + ROOF_THICKNESS,
+    length: h.length, width: h.width, walls: sampleWalls(h), openings: null, slab: true,
+    roof: { shape: h.roof, pitch: h.pitch, eaves: h.eaves, area, faces },
+    wallHeight: h.wallHeight, heightAssumed: false, notes: [],
+    top: Math.max(...faces.flat().map((p) => p[2])) + ROOF_THICKNESS,
   };
 }

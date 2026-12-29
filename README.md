@@ -2,8 +2,8 @@
 New rule to build wall
 
 A test app that rebuilds, in 3D, a house that already has drawings. It is not for designing a new
-house, so walls and roof are not drawn or sized by hand. So far it has the interface only: it cannot read
-a drawing yet.
+house, so walls and roof are not drawn or sized by hand. So far it reads the walls; doors, windows, slab
+and roof come later.
 
 ## Run it
 
@@ -16,7 +16,10 @@ Then open the address it prints. `npm run build` runs the type check and makes t
 
 ## What works
 
-- **Open drawing** picks a DXF or DWG file. Nothing is read from it yet.
+- **Open drawing** reads the walls from a DXF file. A DWG has to be saved as DXF first. Walls come from the lines on
+  layer `GENERIC-WALL`, or from other wall layers when there is none, and brick from the `ANSI32` hatch. Every gap in
+  the lines is left open. The rules are in `docs/quy-tac-tuong.md` (in Vietnamese).
+- The panel on the right lists what was found and what to check. Click a wall for its type and layers.
 - **Show a sample house** shows a made-up house, to see what a rebuilt one will look like.
 - The project or house name, top left: taken from the file name, click it to change it. It is not saved yet.
 - **3D model** and **Floor plan** views, bottom left. Wheel zooms, wheel drag moves, right drag turns the 3D view.
@@ -40,7 +43,11 @@ Sizes are for layout only. Nothing is design checked.
 | --- | --- |
 | `index.html`, `src/style.css` | The page and its look |
 | `src/main.ts` | Joins the panels to the house and the drawing area |
-| `src/house.ts` | House sizes, the wall and roof shapes worked out from them, and the made-up sample |
+| `src/dxf.ts` | Reads lines, hatches and text from a DXF file |
+| `src/layers.ts` | Picks the wall layers |
+| `src/walls.ts` | Finds the walls in the lines and builds the house |
+| `src/levels.ts` | Wall height from the floor and ceiling levels |
+| `src/house.ts` | What a house is made of, and the made-up sample |
 | `src/command.ts` | The command line; the commands are listed in `src/main.ts` |
 | `src/section.ts` | Section cuts: the plane and the solid faces it leaves |
 | `src/cube.ts` | The view cube |

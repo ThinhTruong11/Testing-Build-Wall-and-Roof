@@ -2,9 +2,12 @@
 import { Vector3 } from 'three';
 import './style.css';
 import { commandLine, CommandError, type Command } from './command';
-import { quantities, sampleHouse, walls, type House } from './house';
+import { DrawingError, readDxf, type Drawing } from './dxf';
+import { sampleHouse, type House } from './house';
+import { lineLayers, wallLayers, type LayerChoice } from './layers';
 import type { Section, SectionPlane } from './section';
 import { HouseView, type Part, type Tab } from './view';
+import { readWalls } from './walls';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const all = <T extends HTMLElement>(selector: string) => [...document.querySelectorAll<T>(selector)];
@@ -14,7 +17,7 @@ let selected: string | null = null;
 const view = new HouseView($('viewport'));
 
 const mm = (v: number) => `${Math.round(v).toLocaleString('en-AU')} mm`;
-const roofName = (h: House) => h.roof[0].toUpperCase() + h.roof.slice(1);
+const capital = (s: string) => s[0].toUpperCase() + s.slice(1);
 
 function rows(list: [string, string][]): HTMLElement[] {
   return list.flatMap(([name, value]) => {
@@ -30,22 +33,26 @@ function renderSelected() {
   const title = document.createElement('h2');
   title.textContent = selected ? `Selected: ${selected}` : 'Selected';
   const body = document.createElement(selected ? 'dl' : 'p');
-  const wall = house && walls(house).find((w) => w.id === selected);
-  if (house && wall) {
+  const wall = house?.walls.find((w) => w.id === selected);
+  if (wall) {
+    const layers = wall.leaves.map((l) => `${capital(l.material)} ${Math.round(l.thickness)}`).join(', ');
     body.append(...rows([
+      ['Type', wall.kind],
       ['Length', mm(wall.length)],
-      ['Thickness', mm(house.wallThickness)],
-      ['Highest point', mm(Math.max(...wall.outline.map((p) => p[1])))],
+      ['Thickness', mm(wall.thickness)],
+      ['Height', mm(wall.top)],
+      ...(wall.leaves.length > 1 ? [['Layers, outside in', layers] as [string, string]] : []),
+      ...(wall.from ? [['Type read from', wall.from === 'hatch' ? 'Brick hatch' : 'Thickness'] as [string, string]] : []),
     ]));
-  } else if (house && selected) {
+  } else if (house?.roof && selected) {
     body.append(...rows([
-      ['Shape', roofName(house)],
-      ['Pitch', `${house.pitch} deg`],
-      ['Area on the slope', `${quantities(house).roofArea.toFixed(1)} m\u00b2`],
+      ['Shape', capital(house.roof.shape)],
+      ['Pitch', `${house.roof.pitch} deg`],
+      ['Area on the slope', `${house.roof.area.toFixed(1)} m\u00b2`],
     ]));
   } else {
     body.className = 'note';
-    body.textContent = house ? 'Click a wall or the roof.' : 'Nothing to select yet.';
+    body.textContent = house ? (house.roof ? 'Click a wall or the roof.' : 'Click a wall.') : 'Nothing to select yet.';
   }
   $('selected').replaceChildren(title, body);
 }
@@ -63,23 +70,26 @@ function show(h: House | null, name: string, source: string, title = '', text = 
   house = h;
   selected = null;
   distances = {};
+  asking = null;
   setName(name);
   view.setHouse(h);
   $('source').textContent = source;
   $('empty').hidden = !!h;
   $('empty-title').textContent = title;
   $('empty-text').textContent = text;
-  const q = h && quantities(h);
-  const value = (f: (h: House) => string) => (h ? f(h) : '-');
+  $('layer-form').hidden = true;
   $('found').replaceChildren(...rows([
-    ['Walls', value((x) => String(walls(x).length))],
-    ['Wall height', value((x) => mm(x.wallHeight))],
-    ['Floor area', q ? `${q.floorArea.toFixed(1)} m\u00b2` : '-'],
-    ['Roof', value(roofName)],
-    ['Roof pitch', value((x) => `${x.pitch} deg`)],
-    ['Eaves', value((x) => mm(x.eaves))],
-    ['Top of roof', q ? mm(q.roofTop) : '-'],
+    ['Walls', h ? String(h.walls.length) : '-'],
+    ...(h && h.openings !== null ? [['Openings', String(h.openings)] as [string, string]] : []),
+    ['Wall height', h ? mm(h.wallHeight) + (h.heightAssumed ? ' (assumed)' : '') : '-'],
+    ['Overall size', h ? `${Math.round(h.length).toLocaleString('en-AU')} x ${mm(h.width)}` : '-'],
+    ...(h?.roof ? [['Roof', capital(h.roof.shape)], ['Roof pitch', `${h.roof.pitch} deg`], ['Eaves', mm(h.roof.eaves)], ['Top of roof', mm(h.top)]] as [string, string][] : []),
   ]));
+  $('notes').replaceChildren(...(h?.notes ?? []).map((note) => {
+    const li = document.createElement('li');
+    li.textContent = note;
+    return li;
+  }));
   renderSelected();
   renderSection();
 }
@@ -91,7 +101,7 @@ let distances: Partial<Record<SectionPlane, number>> = {};
 const SECTION_LABEL: Record<SectionPlane, string> = { horizontal: 'Height above floor', front: 'Distance from front', left: 'Distance from left side' };
 
 /** The largest distance (mm) a cut can be at. */
-const furthest = (h: House, plane: SectionPlane) => ({ horizontal: Math.floor(quantities(h).roofTop), front: h.width, left: h.length })[plane];
+const furthest = (h: House, plane: SectionPlane) => ({ horizontal: Math.floor(h.top), front: Math.floor(h.width), left: Math.floor(h.length) })[plane];
 
 function renderSection() {
   const tick = $<HTMLInputElement>('section');
@@ -126,11 +136,45 @@ function setTab(next: Tab) {
 
 const file = $<HTMLInputElement>('file');
 for (const id of ['open', 'open-main']) $(id).addEventListener('click', () => file.click());
-file.addEventListener('change', () => {
+
+/** The drawing waiting for the user to say which layer is the walls. */
+let asking: { drawing: Drawing; name: string; source: string } | null = null;
+
+function build(drawing: Drawing, choice: LayerChoice, name: string, source: string) {
+  const h = readWalls(drawing, choice);
+  if (h) return show(h, name, source);
+  askLayer(drawing, name, source, `No walls found on layer ${choice.layers.join(', ')}. A wall needs 2 lines side by side, 65 to 400 mm apart.`);
+}
+
+function askLayer(drawing: Drawing, name: string, source: string, text: string) {
+  show(null, name, source, 'Which layer has the walls?', text);
+  asking = { drawing, name, source };
+  $<HTMLSelectElement>('layer').replaceChildren(...lineLayers(drawing).map(({ layer, lines }) => new Option(`${layer} (${lines.toLocaleString('en-AU')} ${lines === 1 ? 'line' : 'lines'})`, layer)));
+  $('layer-form').hidden = false;
+}
+
+$('layer-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  if (asking) build(asking.drawing, { layers: [$<HTMLSelectElement>('layer').value], unsure: false }, asking.name, asking.source);
+});
+
+file.addEventListener('change', async () => {
   const f = file.files?.[0];
   // cleared so the same file can be picked again
   file.value = '';
-  if (f) show(null, f.name.replace(/\.[^.]+$/, ''), f.name, f.name, 'The app cannot read drawings yet, so no house is built from this file. That is the next part to build.');
+  if (!f) return;
+  const name = f.name.replace(/\.[^.]+$/, '');
+  try {
+    if (/\.dwg$/i.test(f.name)) throw new DrawingError('DWG files cannot be read. In AutoCAD, use Save As and pick DXF, then open that file.');
+    const drawing = readDxf(await f.text());
+    if (!drawing.segments.length) throw new DrawingError('This file has no straight lines in its model space.');
+    const choice = wallLayers(drawing);
+    if (choice) build(drawing, choice, name, f.name);
+    else askLayer(drawing, name, f.name, 'No layer name in this drawing says it is the walls. Pick it from the list.');
+  } catch (e) {
+    if (!(e instanceof DrawingError)) console.error(e);
+    show(null, name, f.name, 'This drawing could not be read', e instanceof DrawingError ? e.message : 'Something went wrong while reading it.');
+  }
 });
 $('sample').addEventListener('click', () => show(sampleHouse(), 'Sample house', 'Made up, not from a drawing'));
 
@@ -264,4 +308,4 @@ commandLine($('viewport'), [
 ]);
 
 setTab('3d');
-show(null, 'Untitled house', '', 'Open a drawing to rebuild the house', 'Pick the architect\u2019s DXF or DWG file. The file stays on this computer.');
+show(null, 'Untitled house', '', 'Open a drawing to rebuild the house', 'Pick the architect\u2019s DXF file. The file stays on this computer.');

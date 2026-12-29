@@ -22,6 +22,10 @@
       <div id="empty" class="empty">
         <h1 id="empty-title"></h1>
         <p id="empty-text"></p>
+        <form id="layer-form" hidden>
+          <select id="layer" aria-label="Wall layer"></select>
+          <button class="primary">Use this layer</button>
+        </form>
         <div><button id="open-main" class="primary">Open drawing</button><button id="sample" class="open">Show a sample house</button></div>
       </div>
     </main>
@@ -51,6 +55,7 @@
       <section>
         <h2>From the drawing</h2>
         <dl id="found"></dl>
+        <ul id="notes" class="notes"></ul>
         <p class="note">For layout only. Nothing here is design checked.</p>
       </section>
     </aside>
