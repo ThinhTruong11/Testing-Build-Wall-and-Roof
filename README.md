@@ -44,7 +44,7 @@ Then open the address it prints. `npm run build` runs the type check and makes t
   - **Export to PDF**: the floor plan of each storey on an A3 page, to scale.
   - **Export to 3D Model**: one web page that shows the model in any browser, also with no internet.
   - **Export to HCT-ResiD**: a `.model.json` file for **Open model or project** in HCT-ResiD, with the walls, openings,
-    a slab made from the outline of the walls, and the roof as hip, gable, skillion and flat blocks. The message tells how far off the roof is.
+    a slab made from the outline of the walls, and each face of the roof as a flat sheet in its own shape.
 - **Show a sample house** shows a made-up house, to see what a rebuilt one will look like.
 - The project name, top left, is taken from the file name. Change it in **Project properties**. It is saved in the project.
 - **3D model** and **Floor plan** views, bottom left. Wheel zooms, wheel drag moves, right drag turns the 3D view.

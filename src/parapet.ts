@@ -1,5 +1,6 @@
 // Parapet walls: what closes the space between the top of an outside wall and the roof, such as the triangle
 // at a gable end. The wall itself stays at its own height. Worked out again on every change.
+import { UNDER_ROOF } from './house.ts';
 import type { House, Leaf, P2, RoofFace, Station, Wall } from './house.ts';
 
 /** an eave less than this above the wall is closed by its soffit */
@@ -69,7 +70,7 @@ function upToRoof(leaf: Leaf, out: P2, faces: RoofFace[]): Leaf[] {
     // an edge the roof falls to is an eave; any other is a gable end or the high side
     const eave = face.pitch > 0 && dot(face.down, out) > 0.1;
     if (porch || (eave && underside(face, edge) - base < EAVE_GAP)) continue;
-    const top = (s: number) => Math.min(underside(f, mix(a.p, b.p, s)), underside(g, mix(a.q, b.q, s)));
+    const top = (s: number) => Math.min(underside(f, mix(a.p, b.p, s)), underside(g, mix(a.q, b.q, s))) - UNDER_ROOF;
     let [from, to, z0, z1] = [s0, s1, top(s0), top(s1)];
     if (z0 <= base && z1 <= base) continue;
     // cut off what would be under the top of the wall

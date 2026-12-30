@@ -12,7 +12,7 @@ import { DOOR_HEAD, WINDOW_HEAD, WINDOW_SILL } from './openings';
 import { cornerNear, joinStoreys, nameStoreys, placed, rank, stack, startOf, storeyOf, STOREYS, type Joined, type Storey, type Tall } from './storeys';
 import { planPdf } from './pdf';
 import { isProject, PROJECT_ENDINGS, PROJECT_FILE, readProject, writeProject } from './project';
-import { CLOSE, toResid } from './resid';
+import { toResid } from './resid';
 import { MAX_PITCH, OFF, roofTop, settle } from './roof';
 import { goodChecks, loadChecks, loadOpenings, loadPitches, matchOpenings, matchPitches, openingToSave, putBack, saveChecks, saveOpenings, savePitches, toSave, type Checks, type SavedOpening, type SavedPitch, type Store } from './saved';
 import type { Section, SectionPlane } from './section';
@@ -1091,7 +1091,7 @@ const save = (as: boolean) => fileJob('Save', async () => {
   }
   let grey: object | null = null;
   try {
-    grey = toResid(storeysPlaced(), sources()).model;
+    grey = toResid(storeysPlaced(), sources());
   } catch (e) {
     // our own part is still worth saving
     console.error(e);
@@ -1157,14 +1157,12 @@ const export3d = () => fileJob('Export', async () => {
   await exportFile('3D Model', '.html', async () => viewer.replace('__MODEL__', () => model));
 });
 
-/** A model file that HCT-ResiD opens. Its roofs are simpler, so the message tells how far off the roof is. */
+/** A model file that HCT-ResiD opens. */
 const exportResid = () => fileJob('Export', async () => {
   if (!house) return;
   await finishTyping();
-  const { model, fit } = toResid(storeysPlaced(), sources());
-  const roof = !fit ? '. There is no roof in it.' : fit.most <= CLOSE && fit.bare < 0.005 ? '. The roof matches.'
-    : `. The roof is up to ${mm(fit.most)} off; ${Math.floor(fit.share * 100)}% of it is within ${CLOSE} mm.${fit.bare >= 0.005 ? ` ${Math.ceil(fit.bare * 100)}% of it is left out.` : ''}`;
-  await exportFile('HCT-ResiD', '.model.json', async () => JSON.stringify(model), roof);
+  const model = toResid(storeysPlaced(), sources());
+  await exportFile('HCT-ResiD', '.model.json', async () => JSON.stringify(model), house.roof ? '. Each roof face is a sheet of its own, the same as here.' : '. There is no roof in it.');
 });
 
 for (const id of ['open', 'open-main']) $(id).addEventListener('click', open);

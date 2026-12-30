@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { ViewCube } from './cube';
-import { clipPlane, cutFaces, type Section } from './section';
+import { clipPlane, cutFaces, cutLine, type Section } from './section';
 import { SLAB_THICKNESS, acrossWall, between, type House, type Leaf, type P2, type P3, type RoofFace } from './house';
 import { parapets } from './parapet';
 
@@ -16,7 +16,9 @@ const TURN_MS = 350;
 
 const material = (color: number) => new THREE.MeshLambertMaterial({ color, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
 const leafMaterials = { plain: material(0xe3e6e8), brick: material(0xc08872), hebel: material(0xd4d3c6), timber: material(0xe3e6e8) };
-const materials = { roof: material(0x7d878f), slab: material(0xb9c0c5), timberFloor: material(0xc99a5e), planWall: new THREE.MeshBasicMaterial({ color: 0x7f8b93, transparent: true, opacity: 0.4 }), planWindow: new THREE.MeshBasicMaterial({ color: 0x5aa2cf, transparent: true, opacity: 0.35 }), planSlab: new THREE.MeshBasicMaterial({ color: 0xffffff }), planTimber: new THREE.MeshBasicMaterial({ color: 0xf1e0c4 }), selected: material(0xd9604c) };
+const materials = { roof: material(0xb4b4b4), slab: material(0xb9c0c5), timberFloor: material(0xc99a5e), planWall: new THREE.MeshBasicMaterial({ color: 0x7f8b93, transparent: true, opacity: 0.4 }), planWindow: new THREE.MeshBasicMaterial({ color: 0x5aa2cf, transparent: true, opacity: 0.35 }), planSlab: new THREE.MeshBasicMaterial({ color: 0xffffff }), planTimber: new THREE.MeshBasicMaterial({ color: 0xf1e0c4 }), selected: material(0xd9604c), selectedRoof: material(0xd9604c) };
+// The roof is a thin sheet, so it is not set back behind its edges: the edges of the walls under it would show through.
+for (const m of [materials.roof, materials.selectedRoof]) Object.assign(m, { polygonOffsetFactor: 0, polygonOffsetUnits: 1 });
 // The openings themselves: not seen until picked, but there to be clicked on.
 const paneMaterial = new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide });
 const pickedPane = new THREE.MeshBasicMaterial({ color: 0xd9604c, transparent: true, opacity: 0.35, side: THREE.DoubleSide, depthWrite: false });
@@ -37,16 +39,8 @@ function polygons(faces: P3[][]): THREE.BufferGeometry {
   return g;
 }
 
-/** One face of the roof as a closed solid of even height. It can have inward corners. */
-function roofGeometry({ plan, under }: RoofFace, thickness: number): THREE.BufferGeometry {
-  const lift = (p: P3): P3 => [p[0], p[1], p[2] + thickness];
-  const tops = THREE.ShapeUtils.triangulateShape(plan.map(([x, y]) => new THREE.Vector2(x, y)), []).map((t) => t.map((k) => lift(under[k])));
-  const strip = under.map((p, i): P3[] => {
-    const q = under[(i + 1) % under.length];
-    return [p, q, lift(q), lift(p)];
-  });
-  return polygons([...tops, ...tops.map((t) => t.map(([x, y, z]): P3 => [x, y, z - thickness]).reverse()), ...strip]);
-}
+/** One face of the roof as a flat sheet. It can have inward corners. */
+const roofGeometry = ({ plan, under }: RoofFace) => polygons(THREE.ShapeUtils.triangulateShape(plan.map(([x, y]) => new THREE.Vector2(x, y)), []).map((t) => t.map((k) => under[k])));
 
 /** One layer of a wall as a closed solid. */
 function leafGeometry({ stations, base }: Leaf): THREE.BufferGeometry {
@@ -196,7 +190,7 @@ export class HouseView {
       if (this.on.has(wall.id)) this.on.set(id, this.on.get(wall.id)!);
       for (const leaf of leaves) this.add('walls', id, leafGeometry(leaf), leafMaterials[leaf.material], wall.floor, 'over');
     }
-    for (const f of h.roof?.faces ?? []) this.add('roof', f.id, roofGeometry(f, h.roof!.thickness), materials.roof, f.floor);
+    for (const f of h.roof?.faces ?? []) this.add('roof', f.id, roofGeometry(f), materials.roof, f.floor);
     const flat = (p: P2[]) => p.map(([x, y]) => new THREE.Vector2(x * MM, y * MM));
     // the ground is just under the lowest slab
     this.groups.grid.position.z = Math.min(0, ...h.slabs.flatMap((s) => s.parts.map((p) => s.floor + p.top - s.thickness + SLAB_THICKNESS))) * MM;
@@ -435,7 +429,7 @@ export class HouseView {
       g.visible = this.shown[part] && !(part === 'roof' && this.tab === 'plan');
       // nor is the wall over a door or window: there the plan shows an opening
       if (g !== this.groups.grid) for (const o of g.children) o.visible = !(this.tab === 'plan' && o.userData.at === 'over') && this.isOn(o.userData.id);
-      for (const o of g.children) if (o instanceof THREE.Mesh) o.material = o.userData.id === this.selected ? materials.selected : this.tab === 'plan' && part === 'walls' ? (o.userData.at ? materials.planWindow : materials.planWall) : this.tab === 'plan' && part === 'slab' ? (o.userData.base === materials.timberFloor ? materials.planTimber : materials.planSlab) : o.userData.base;
+      for (const o of g.children) if (o instanceof THREE.Mesh) o.material = o.userData.id === this.selected ? (part === 'roof' ? materials.selectedRoof : materials.selected) : this.tab === 'plan' && part === 'walls' ? (o.userData.at ? materials.planWindow : materials.planWall) : this.tab === 'plan' && part === 'slab' ? (o.userData.base === materials.timberFloor ? materials.planTimber : materials.planSlab) : o.userData.base;
     }
     this.ruler.visible = this.mark === 'distance' || (this.mark === 'fall' && this.groups.roof.visible);
     this.panes.visible = this.groups.walls.visible;
@@ -451,13 +445,18 @@ export class HouseView {
     this.cut.clear();
     const s = this.tab === '3d' ? this.section : null;
     const planes = s ? [clipPlane(s)] : [];
-    for (const m of [...Object.values(leafMaterials), materials.roof, materials.slab, materials.timberFloor, materials.selected, pickedPane, edgeMaterial]) m.clippingPlanes = planes;
+    for (const m of [...Object.values(leafMaterials), materials.roof, materials.slab, materials.timberFloor, materials.selected, materials.selectedRoof, pickedPane, edgeMaterial]) m.clippingPlanes = planes;
     this.ruler.material.clippingPlanes = this.mark === 'fall' ? planes : [];
     if (!s) return;
     for (const g of [this.groups.walls, this.groups.roof, this.groups.slab]) {
       if (!g.visible) continue;
       for (const o of g.children) {
         if (!(o instanceof THREE.Mesh) || !o.visible) continue;
+        // a sheet has no inside, so its cut is a line
+        if (g === this.groups.roof) {
+          this.cut.add(new THREE.LineSegments(cutLine(o.geometry, s), cutEdgeMaterial));
+          continue;
+        }
         const { faces, edges } = cutFaces(o.geometry, s);
         for (const f of faces) this.cut.add(new THREE.Mesh(f, cutMaterial));
         for (const e of edges) this.cut.add(new THREE.LineLoop(e, cutEdgeMaterial));

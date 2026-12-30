@@ -254,7 +254,10 @@ export interface House {
   notes: Note[];
 }
 
-export const ROOF_THICKNESS = 200;
+/** a roof is a thin sheet: the roof surface itself, with no depth */
+export const ROOF_THICKNESS = 0;
+/** a wall that goes up to the roof stops this far under it, so its edges do not show through the sheet */
+export const UNDER_ROOF = 20;
 export const SLAB_THICKNESS = 100;
 
 interface Sizes { length: number; width: number; wallHeight: number; wallThickness: number; roof: RoofShape; pitch: number; eaves: number }
@@ -282,7 +285,7 @@ function sampleWalls(h: Sizes): Wall[] {
       const p: P2 = [a[0] + (b[0] - a[0]) * s, a[1] + (b[1] - a[1]) * s];
       const q: P2 = [p[0] + inward[0] * t, p[1] + inward[1] * t];
       // the lower of the two faces, so the wall never pokes through the roof
-      return { p, q, top: Math.min(roofUnderside(h, ...p), roofUnderside(h, ...q)) };
+      return { p, q, top: Math.min(roofUnderside(h, ...p), roofUnderside(h, ...q)) - UNDER_ROOF };
     });
     return {
       id, kind: 'Sample wall', from: null, length: Math.hypot(b[0] - a[0], b[1] - a[1]), thickness: t,

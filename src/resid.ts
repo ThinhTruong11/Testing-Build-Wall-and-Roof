@@ -1,21 +1,16 @@
 // The house as a model file that HCT-ResiD opens (schema hct-resid/grey-model@0.1). It holds less than we do:
-// a wall is one straight box with openings cut in it, and a roof is a hip, gable, skillion or flat block over a
-// rectangle. So walls in line are joined over their openings, and each roof is made of a few blocks that go
-// through each other. How far that is from our own roof is measured, for the user to be told.
-import { along, distinct, footprints, mainWay } from './footprint.ts';
-import type { House, P2, Roof } from './house.ts';
+// a wall is one straight box with openings cut in it, so walls in line are joined over their openings. A roof is
+// given as flat sheets, one for each face, in the shape it has here.
+import { along, footprints, mainWay } from './footprint.ts';
+import type { House, P2 } from './house.ts';
+import { parapets } from './parapet.ts';
 
-type BlockType = 'hip' | 'gable' | 'skillion' | 'flat';
+type RoofType = 'hip' | 'gable' | 'skillion' | 'flat';
 interface Cut { kind: 'door' | 'window' | 'opening'; offset: number; width: number; sill: number; head: number; tag?: string; source: string }
 interface Row { floor: number; u: P2; n: P2; lo: number; hi: number; spans: [number, number][]; cuts: { t0: number; t1: number; cut: Omit<Cut, 'offset' | 'width'> }[] }
 
 /** mm: faces and ends this close are the same */
 const SAME = 2;
-/** mm: within this the roof counts as matching */
-export const CLOSE = 50;
-const MIN_SIDE = 600;
-const MOST_BLOCKS = 12;
-const MOST_LINES = 14;
 
 const dot = (a: P2, b: P2) => a[0] * b[0] + a[1] * b[1];
 const round = (v: number) => Math.round(v * 10) / 10 || 0;
@@ -126,159 +121,87 @@ function slabs(h: House, upper = false) {
 
 // ---- roof
 
-/** Height of a block above its eaves, at a place in from its low left corner. Turn: quarter turns of its long side, or of its low side. */
-function rise(type: BlockType, turn: number, x: number, y: number, w: number, d: number, t: number): number {
-  if (type === 'flat') return 0;
-  if (type === 'hip') return t * Math.min(x, w - x, y, d - y);
-  if (type === 'gable') return t * (turn ? Math.min(x, w - x) : Math.min(y, d - y));
-  return t * [y, w - x, d - y, x][turn];
-}
+type P3 = [number, number, number];
 
-interface Block { type: BlockType; turn: number; box: [number, number, number, number]; pitch: number; low: number; heights: Float64Array }
-/** most: the largest difference in height (mm); share: the part of the roof that matches; bare: the part no block is over */
-export interface Fit { most: number; share: number; bare: number; blocks: number }
-
-/** One roof as blocks over rectangles, and how far they are from it. */
-function blocksFor(roof: Roof, part: number) {
+/** One roof as flat sheets, each in the shape it is drawn. The rectangle and the kind are only to describe it: HCT-ResiD draws the sheets. */
+function sheets(h: House, part: number) {
+  const roof = h.roof!;
   const faces = roof.faces.filter((_, i) => roof.part[i] === part);
+  const facets = faces.map((f) => f.under.map(([x, y, z]): P3 => [round(x), round(y), round(z + roof.thickness + f.floor)]));
   // the outside edges only, as hips and valleys run across
-  const edges = faces.flatMap((f) => f.plan.map((a, i): [P2, P2] => [a, f.plan[(i + 1) % f.plan.length]]));
-  const near = (a: P2, b: P2) => Math.hypot(a[0] - b[0], a[1] - b[1]) < 10;
-  const outer = edges.filter(([a, b]) => !edges.some(([c, d]) => near(a, d) && near(b, c)));
-  const u = mainWay(outer.map(([a, b]) => {
-    const long = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
-    return { u: [(b[0] - a[0]) / long, (b[1] - a[1]) / long] as P2, long };
+  const edges = faces.flatMap((f) => f.plan.map((p, i): [P2, P2] => [p, f.plan[(i + 1) % f.plan.length]]));
+  const near = (p: P2, q: P2) => Math.hypot(p[0] - q[0], p[1] - q[1]) < 10;
+  const outer = edges.filter(([p, q]) => !edges.some(([v, w]) => near(p, w) && near(q, v)));
+  const u = mainWay((outer.length ? outer : edges).map(([p, q]) => {
+    const long = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1;
+    return { u: [(q[0] - p[0]) / long, (q[1] - p[1]) / long] as P2, long };
   }));
   const n: P2 = [-u[1], u[0]];
-  const turned = (p: P2): P2 => [dot(p, u), dot(p, n)];
-  const parts = faces.map((f) => ({ plan: f.plan.map(turned), down: turned(f.down), t: steep(f.pitch), from: turned([f.under[0][0], f.under[0][1]]), z: f.under[0][2] + roof.thickness }));
-  /** the top of the real roof */
-  const height = (p: P2) => {
-    const f = parts.find((x) => isIn(p, x.plan));
-    return f ? f.z - f.t * dot(f.down, [p[0] - f.from[0], p[1] - f.from[1]]) : null;
+  const ends = (pts: P2[], way: P2): P2 => [Math.min(...pts.map((p) => dot(p, way))), Math.max(...pts.map((p) => dot(p, way)))];
+  const corners = faces.flatMap((f) => f.plan);
+  const walls = roof.walls.filter((p) => faces.some((f) => isIn(p, f.plan)));
+  const [a, b] = [ends(corners, u), ends(corners, n)];
+  const [c, d] = walls.length ? [ends(walls, u), ends(walls, n)] : [a, b];
+  const eave = Math.max(0, Math.min(c[0] - a[0], a[1] - c[1], d[0] - b[0], b[1] - d[1]));
+  const [along, across] = [a[1] - a[0] - 2 * eave, b[1] - b[0] - 2 * eave];
+  const mid: P2 = [(a[0] + a[1]) / 2, (b[0] + b[1]) / 2];
+  const pitch = Math.max(...faces.map((f) => f.pitch));
+  const type: RoofType = pitch < 0.5 ? 'flat' : faces.length === 1 ? 'skillion' : faces.length === 2 ? 'gable' : 'hip';
+  return {
+    type, pitch, eave_overhang: round(eave),
+    // the roof surface at the line of the walls
+    base_elevation: round(Math.min(...facets.flat().map((q) => q[2])) + eave * steep(pitch)),
+    rect: { center: [round(u[0] * mid[0] + n[0] * mid[1]), round(u[1] * mid[0] + n[1] * mid[1])] as P2, angle_deg: Math.round((((Math.atan2(u[1], u[0]) * 180) / Math.PI + (across > along ? 90 : 0)) % 180) * 1000) / 1000, length: round(Math.max(along, across)), width: round(Math.min(along, across)) },
+    facets, note: 'Each roof face as a flat sheet, in the shape on the drawing.',
   };
-  const corners = parts.flatMap((f) => f.plan);
-  let [xs, ys] = [0, 1].map((k) => distinct(corners.map((p) => p[k]), 10));
-  const samples = (many: number) => {
-    const out: { p: P2; z: number }[] = [];
-    const [w, d] = [xs[xs.length - 1] - xs[0], ys[ys.length - 1] - ys[0]];
-    const step = Math.sqrt((w * d) / many);
-    for (let x = xs[0] + step * 0.43; x < xs[xs.length - 1]; x += step) for (let y = ys[0] + step * 0.57; y < ys[ys.length - 1]; y += step) {
-      const z = height([x, y]);
-      if (z !== null) out.push({ p: [x, y], z });
-    }
-    return out;
-  };
-  const points = samples(700);
-  const floor = Math.min(...faces.flatMap((f) => f.under.map((p) => p[2])));
-  // too many corners to try them all: those on the outside come first, then the ones most faces share
-  const rim = outer.flat().map(turned);
-  const pickSome = (v: number[], k: number) => {
-    const votes = v.map((x) => rim.filter((p) => Math.abs(p[k] - x) <= 10).length * 100 + corners.filter((p) => Math.abs(p[k] - x) <= 10).length);
-    const least = [...votes].sort((a, b) => b - a)[MOST_LINES - 1] ?? 0;
-    return v.filter((_, i) => votes[i] >= least).slice(0, MOST_LINES + 4);
-  };
-  [xs, ys] = [pickSome(xs, 0), pickSome(ys, 1)];
-  const covered = xs.slice(1).map((x, i) => ys.slice(1).map((y, j) => height([x * 0.49 + xs[i] * 0.51, y * 0.49 + ys[j] * 0.51]) !== null));
-  // the main pitches
-  const pitches = [...new Set(faces.map((f) => f.pitch))].slice(0, 4);
-  const shapes = pitches.flatMap((pitch): { type: BlockType; turn: number; pitch: number }[] => (pitch < 0.5 ? [{ type: 'flat', turn: 0, pitch: 0 }]
-    : [{ type: 'hip', turn: 0, pitch }, ...[0, 1].map((turn) => ({ type: 'gable' as const, turn, pitch })), ...[0, 1, 2, 3].map((turn) => ({ type: 'skillion' as const, turn, pitch }))]));
-  const options: Block[] = [];
-  for (let a = 0; a < xs.length; a++) for (let b = a + 1; b < xs.length; b++) for (let c = 0; c < ys.length; c++) for (let e = c + 1; e < ys.length; e++) {
-    const box: Block['box'] = [xs[a], ys[c], xs[b], ys[e]];
-    const [w, d] = [box[2] - box[0], box[3] - box[1]];
-    if (Math.min(w, d) < MIN_SIDE) continue;
-    let whole = true;
-    for (let i = a; whole && i < b; i++) for (let j = c; whole && j < e; j++) whole = covered[i][j];
-    const mine = whole ? points.flatMap(({ p }, i) => (p[0] > box[0] && p[0] < box[2] && p[1] > box[1] && p[1] < box[3] ? [i] : [])) : [];
-    if (!mine.length) continue;
-    for (const s of shapes) {
-      const up = mine.map((i) => rise(s.type, s.turn, points[i].p[0] - box[0], points[i].p[1] - box[1], w, d, steep(s.pitch)));
-      // as high as it can be without coming through the real roof, or level with most of it
-      const lows = mine.map((i, k) => points[i].z - up[k]).sort((a, b) => a - b);
-      for (const low of new Set([lows[0], lows[lows.length >> 1]])) {
-        const heights = new Float64Array(points.length).fill(-Infinity);
-        mine.forEach((i, k) => (heights[i] = low + up[k]));
-        options.push({ ...s, box, low, heights });
-      }
-    }
-  }
-  // the block that helps most, then the next, until none helps
-  const off = (z: number, v: number) => (v === -Infinity ? z - floor + 3000 : Math.abs(z - v));
-  const total = (list: Block[]) => points.reduce((sum, { z }, i) => sum + off(z, list.reduce((v, b) => Math.max(v, b.heights[i]), -Infinity)), 0) / points.length;
-  let used: Block[] = [];
-  const now = new Float64Array(points.length).fill(-Infinity);
-  for (let left = total([]); used.length < MOST_BLOCKS;) {
-    let [best, least] = [null as Block | null, left - 5];
-    for (const b of options) {
-      let sum = 0;
-      for (let i = 0; i < points.length; i++) sum += off(points[i].z, Math.max(now[i], b.heights[i]));
-      if (sum / points.length < least) [best, least] = [b, sum / points.length];
-    }
-    if (!best) break;
-    used.push(best);
-    best.heights.forEach((v, i) => (now[i] = Math.max(now[i], v)));
-    left = least;
-  }
-  // later ones can make an earlier one needless
-  for (const b of [...used]) {
-    const rest = used.filter((x) => x !== b);
-    if (rest.length && total(rest) < total(used) + 1) used = rest;
-  }
+}
 
-  const seen = samples(8000).map(({ p, z }) => Math.abs(z - used.reduce((v, { box, type, turn, pitch, low }) => (p[0] < box[0] || p[0] > box[2] || p[1] < box[1] || p[1] > box[3] ? v
-    : Math.max(v, low + rise(type, turn, p[0] - box[0], p[1] - box[1], box[2] - box[0], box[3] - box[1], steep(pitch)))), -Infinity)));
-  const walls = roof.walls.map(turned);
-  const angle = (Math.atan2(u[1], u[0]) * 180) / Math.PI;
-  const blocks = used.map(({ type, turn, box, pitch, low }) => {
-    const [w, d] = [box[2] - box[0], box[3] - box[1]];
-    // the length is along the ridge, and square to the way a skillion falls
-    const quarter = type === 'hip' || type === 'flat' ? Number(d > w) : turn;
-    const [length, width] = quarter % 2 ? [d, w] : [w, d];
-    // HCT-ResiD closes a gable at the wall, so the part past the wall is given as the overhang
-    const over = walls.filter((p) => p[0] > box[0] && p[0] < box[2] && p[1] > box[1] && p[1] < box[3]).map((p) => (quarter % 2 ? Math.min(p[1] - box[1], box[3] - p[1]) : Math.min(p[0] - box[0], box[2] - p[0])));
-    const eave = type === 'gable' && over.length ? Math.floor(Math.max(0, Math.min(1200, width / 4, ...over))) : 0;
-    const centre: P2 = [(box[0] + box[2]) / 2, (box[1] + box[3]) / 2];
-    return {
-      type, pitch, eave_overhang: eave,
-      // it draws a flat roof 150 above this
-      base_elevation: round(faces[0].floor + (type === 'flat' ? low - 150 : low + eave * steep(pitch))),
-      rect: { center: [round(u[0] * centre[0] + n[0] * centre[1]), round(u[1] * centre[0] + n[1] * centre[1])] as P2, angle_deg: Math.round((angle + quarter * 90) * 1000) / 1000, length: round(length - 2 * eave), width: round(width - 2 * eave) },
-    };
+/** What closes the gable ends, as sheets on the outside face of the walls. HCT-ResiD only closes them itself on a roof without sheets. */
+function gableEnds(h: House) {
+  const facets = parapets(h).flatMap(({ wall, leaves }): P3[][] => {
+    const out = wall.out;
+    if (!out) return [];
+    const far = (l: (typeof leaves)[number]) => Math.max(dot(l.stations[0].p, out), dot(l.stations[0].q, out));
+    const most = Math.max(...leaves.map(far));
+    return leaves.filter((l) => far(l) > most - 1).map(({ stations, base }) => {
+      const face = stations.map((s) => ({ at: dot(s.p, out) > dot(s.q, out) ? s.p : s.q, top: s.top }));
+      // it leans in by 1 mm, as HCT-ResiD needs a sheet to have a shape seen from above
+      const top = face.map(({ at, top }): P3 => [round(at[0] - out[0]), round(at[1] - out[1]), round(top + wall.floor)]).reverse();
+      return [...[face[0], face[face.length - 1]].map(({ at }): P3 => [round(at[0]), round(at[1]), round(base + wall.floor)]), ...top];
+    });
   });
-  const area = faces.reduce((sum, f) => sum + Math.abs(f.plan.reduce((s, [x, y], i) => s + x * f.plan[(i + 1) % f.plan.length][1] - f.plan[(i + 1) % f.plan.length][0] * y, 0)) / 2, 0);
-  const over = seen.filter((v) => v < Infinity);
-  return { blocks, area, most: Math.max(0, ...over), share: over.filter((v) => v <= CLOSE).length / (seen.length || 1), bare: 1 - over.length / (seen.length || 1) };
+  if (!facets.length) return [];
+  const [x, y] = [0, 1].map((k) => facets.flat().map((q) => q[k])).map((v) => [Math.min(...v), Math.max(...v)]);
+  return [{
+    type: 'flat' as RoofType, pitch: 0, eave_overhang: 0, base_elevation: Math.min(...facets.flat().map((q) => q[2])),
+    rect: { center: [round((x[0] + x[1]) / 2), round((y[0] + y[1]) / 2)] as P2, angle_deg: 0, length: round(x[1] - x[0]), width: round(y[1] - y[0]) },
+    facets, note: 'Closes the gable ends between the walls and the roof. Not a roof.',
+  }];
 }
 
 /** One storey of the house, in its place and at its height. The name is null when there is only one. */
 export interface ResidStorey { name: string | null; house: House; floor: number }
 
 /** The storeys lowest first; the one at 0 has the shared slab. */
-export function toResid(storeys: ResidStorey[], source: string): { model: object; fit: Fit | null } {
+export function toResid(storeys: ResidStorey[], source: string): object {
   const ground = Math.max(0, storeys.findIndex((s) => s.floor === 0));
   const [{ house: h }, ...rest] = [storeys[ground], ...storeys.filter((_, i) => i !== ground)];
   const walls = [storeys[ground], ...rest].flatMap((s) => residWalls(s.house)).map((w, i) => ({ ...w, id: `W${i + 1}` }));
   const cuts = walls.flatMap((w) => w.openings);
-  const roofs = [h, ...rest.map((s) => s.house)].flatMap(({ roof }) => (roof ? [...new Set(roof.part)].map((p) => blocksFor(roof, p)) : []));
-  const area = roofs.reduce((sum, r) => sum + r.area, 0) || 1;
-  const mean = (of: 'share' | 'bare') => roofs.reduce((sum, r) => sum + r[of] * r.area, 0) / area;
-  const fit = roofs.length ? { most: Math.round(Math.max(...roofs.map((r) => r.most))), share: mean('share'), bare: mean('bare'), blocks: roofs.reduce((sum, r) => sum + r.blocks.length, 0) } : null;
+  const roofs = [h, ...rest.map((s) => s.house)].flatMap((x) => (x.roof ? [...[...new Set(x.roof.part)].map((p) => sheets(x, p)), ...gableEnds(x)] : []));
   const mm = (v: number) => Math.round(v).toLocaleString('en-AU');
-  const model = {
+  return {
     schema: 'hct-resid/grey-model@0.1', generator: 'Wall and Roof', units: 'mm', source: { plan: source, elevations: [] },
     levels: storeys.flatMap(({ name, house, floor }) => [
       { name: name && floor ? `FFL ${name}` : 'FFL', rl: floor / 1000, elevation: floor, ...(name ? { storey: name } : {}) },
       { name: name && floor ? `Ceiling ${name}` : 'Ceiling', rl: (floor + house.wallHeight) / 1000, elevation: floor + house.wallHeight },
     ]),
-    walls, columns: [], slabs: [...slabs(h), ...rest.flatMap((s) => slabs(s.house, true).map((x) => ({ ...x, level: `FFL ${s.name}` })))].map((x, i) => ({ ...x, id: `S${i + 1}` })), roofs: roofs.flatMap((r) => r.blocks).map((b, i) => ({ id: `R${i + 1}`, ...b })), labels: [],
+    walls, columns: [], slabs: [...slabs(h), ...rest.flatMap((s) => slabs(s.house, true).map((x) => ({ ...x, level: `FFL ${s.name}` })))].map((x, i) => ({ ...x, id: `S${i + 1}` })), roofs: roofs.map((b, i) => ({ id: `R${i + 1}`, ...b })), labels: [],
     import_report: {
       counts: { walls: walls.length, openings: cuts.length, doors: cuts.filter((c) => c.kind === 'door').length, windows: cuts.filter((c) => c.kind === 'window').length, columns: 0 },
       stripped: { blocks: 0, entities_on_ignored_layers: 0, top_blocks: [] }, views: [],
       level_notes: [`Exported from Wall and Roof. Levels are above the floor of the first house (0), not from the site. Wall height ${mm(h.wallHeight)} mm${h.heightAssumed ? ' is assumed' : ''}.`],
-      warnings: fit ? [`The roof is made of ${fit.blocks} ${fit.blocks === 1 ? 'block' : 'blocks'} and is up to ${mm(fit.most)} mm off the roof in Wall and Roof.`] : [],
+      warnings: [],
     },
   };
-  return { model, fit };
 }

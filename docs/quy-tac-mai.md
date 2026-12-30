@@ -58,8 +58,9 @@ Lấy độ dốc theo thứ tự:
 Lấy cao độ mép mái và nóc theo thứ tự:
 
 1. Elevation.
-2. Mặt mái tại đường tường cao hơn đỉnh tường 150, tính ở chỗ mái thấp nhất trên tường, ghi "assumed". Nóc tính từ độ dốc.
+2. Mặt mái tại đường tường cao hơn đỉnh tường 150, giống HCT-ResiD, tính ở chỗ mái thấp nhất trên tường, ghi "assumed". Phần eave nhô ra dốc xuống tiếp, có thể thấp hơn đầu tường. Nóc tính từ độ dốc.
 
+- Mái vẽ thành tấm phẳng không có bề dày, giống HCT-ResiD. Tấm nằm đúng tại mặt mái nói trên.
 - Phần đua ra ngoài tường lấy đúng theo nét mái, không dùng số mặc định.
 - Hai mặt mái kề nhau phải gặp nhau ở nét chung. Không gặp nhau thì app báo lại, không tự sửa độ dốc.
 
@@ -67,6 +68,7 @@ Lấy cao độ mép mái và nóc theo thứ tự:
 
 - Tường không kéo cao lên, giữ đúng chiều cao tường.
 - Chỗ hở phía trên tường ngoài, ở đầu hồi và ở phía cao của mái một dốc, được bịt kín bằng một cấu kiện riêng tên Parapet wall.
+- Parapet wall dừng dưới tấm mái 20 để nét tường không lộ lên mặt mái.
 - Parapet wall có đủ các lớp như tường bên dưới, cùng vật liệu, bề dày và khe hở giữa các lớp, chạy liền qua phía trên cửa và khoảng trống.
 - Phía mép mái: chỉ bịt khi mép mái cao hơn đỉnh tường từ 200.
 - Mép mái cách tường quá 1200 là mái hiên, không bịt.

@@ -6,6 +6,7 @@
 //    is then put at the height an elevation gives, or else on top of the walls.
 import type { Drawing } from './dxf.ts';
 import type { Placed } from './elevations.ts';
+import { ROOF_THICKNESS } from './house.ts';
 import type { Joint, P2, P3, Roof, RoofFace, Given, Note } from './house.ts';
 import { layerName } from './layers.ts';
 
@@ -15,7 +16,7 @@ const PATTERN = 'ANSI31';
 const COLOR = 11;
 const DEFAULT_PITCH = 22.5;
 export const MAX_PITCH = 75;
-/** the roof surface is this far above the top of the walls at the lowest place over them */
+/** the roof surface is this far above the top of the walls at the lowest place over them, as in HCT-ResiD */
 const HEEL = 150;
 const GIVEN = 'Given by you';
 /** points this close are the same point */
@@ -426,7 +427,7 @@ export function readRoof(d: Drawing, local: (p: P2) => P2, unit: number, walls: 
   if (differ.length) notes.push({ text: `Pitch in the text is not the pitch on the elevation, the text is used: ${differ.join(', ')}.`, on: differ.map((t) => t.split(' (')[0]) });
 
   const roof: Roof = {
-    thickness: HEEL, above: given.roofAbove ?? HEEL, faces, joints, part, walls,
+    thickness: ROOF_THICKNESS, above: given.roofAbove ?? HEEL, faces, joints, part, walls,
     known: seen.flatMap((s, face) => (s ? [{ face, at: s.at, z: s.z }] : [])),
   };
   const gap = settle(roof, wallTop);

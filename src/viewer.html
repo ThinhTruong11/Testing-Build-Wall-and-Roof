@@ -122,7 +122,6 @@ function start() {
     else gl.disable(gl.BLEND);
     gl.depthMask(!glass);
     gl.enable(gl.POLYGON_OFFSET_FILL);
-    gl.polygonOffset(1, 1);
     const put = (b, kind, color, plain) => {
       gl.uniform1i(at.flat_, plain ? 1 : 0);
       gl.uniform4fv(at.c, color);
@@ -130,7 +129,11 @@ function start() {
       gl.vertexAttribPointer(place, 3, gl.FLOAT, false, 0, 0);
       gl.drawArrays(kind, 0, b.count);
     };
-    for (const p of on) put(p.faces, gl.TRIANGLES, [(p.color >> 16) / 255, ((p.color >> 8) & 255) / 255, (p.color & 255) / 255, glass ? 0.25 : 1], false);
+    for (const p of on) {
+      // the roof is a thin sheet: set back, it would let the edges of the walls under it show through
+      gl.polygonOffset(p.part === 'roof' ? 0 : 1, 1);
+      put(p.faces, gl.TRIANGLES, [(p.color >> 16) / 255, ((p.color >> 8) & 255) / 255, (p.color & 255) / 255, glass ? 0.25 : 1], false);
+    }
     for (const p of on) put(p.edges, gl.LINES, [0.23, 0.27, 0.3, 1], true);
   }
   const tick = (id) => document.getElementById(id).checked;
