@@ -357,7 +357,7 @@ function drawSelected(message: string) {
     body.append(...slabForm(slab));
   } else {
     body.className = 'note';
-    body.textContent = house ? `Click a wall${house.openings ? ', door, window' : ''}${house.roof ? ', the roof' : ''}${house.slabs.length ? ' or a slab' : ''}.` : 'Nothing to select yet.';
+    body.textContent = house ? `Click a wall${house.openings ? ', door, window' : ''}${house.roof ? ', the roof' : ''}${house.slabs.length ? ' or a slab' : ''} to see its properties.` : 'Nothing to select yet.';
   }
   $('selected').replaceChildren(title, body);
   const far = opening ? toCorner(opening, corner) : null;
@@ -399,9 +399,13 @@ function drawSelected(message: string) {
   $('selected').append(undo);
 }
 
-const nameBox = $<HTMLInputElement>('name');
+/** The name is changed in the project properties; the bar at the top only shows it. */
+const nameBox = $<HTMLInputElement>('project-name');
 function setName(name: string) {
   nameBox.value = name;
+  nameBox.title = name;
+  $('name').textContent = name;
+  $('name').title = name;
   document.title = `${name} - Wall and Roof`;
 }
 nameBox.addEventListener('change', () => {
@@ -640,7 +644,9 @@ function noteRow(note: Note, i: number): HTMLElement {
 }
 
 function renderNotes() {
-  $('warnings').hidden = !house?.notes.length && !last.length;
+  const none = !house?.notes.length && !last.length;
+  $('warnings-open').hidden = none;
+  if (none) showNotes(false);
   $('notes').replaceChildren(...last.map((text) => {
     const li = document.createElement('li');
     li.textContent = text;
@@ -664,7 +670,34 @@ function renderAnswers() {
 }
 
 $('notes-save').addEventListener('click', () => saveNotes());
-$('warnings').addEventListener('toggle', () => { if (!$<HTMLDetailsElement>('warnings').open) light(null); });
+/** The list opens over the view, right above its button, so the model can be seen beside it. */
+function showNotes(on: boolean) {
+  $('warnings').hidden = !on;
+  $('warnings-open').setAttribute('aria-expanded', String(on));
+  if (!on) light(null);
+}
+/** The project properties and the notes share the left side: where there is no room for both, the one just opened stays. */
+function overlap() {
+  const [project, notes] = [$('project'), $('warnings')].map((e) => e.getBoundingClientRect());
+  return !!notes.height && project.bottom > notes.top && project.top < notes.bottom;
+}
+$('project').addEventListener('toggle', () => {
+  if ($<HTMLDetailsElement>('project').open && overlap()) showNotes(false);
+});
+function closeNotes() {
+  showNotes(false);
+  $('warnings-open').focus();
+}
+$('warnings-open').addEventListener('click', () => {
+  showNotes(!!$('warnings').hidden);
+  if (overlap()) $<HTMLDetailsElement>('project').open = false;
+});
+$('warnings-close').addEventListener('click', closeNotes);
+$('warnings').addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  e.stopPropagation();
+  closeNotes();
+});
 
 /** Show a house, or the start screen with a message. */
 function show(h: House | null, name: string, source: string, title = '', text = '') {
@@ -685,11 +718,12 @@ function show(h: House | null, name: string, source: string, title = '', text = 
   for (const id of ['save', 'save-as']) $<HTMLButtonElement>(id).disabled = !h || !doc;
   all<HTMLButtonElement>('[id^=export-]').forEach((b) => (b.disabled = !h));
   $('empty').hidden = !!h;
+  $('project').hidden = !h;
   $('empty-title').textContent = title;
   $('empty-text').textContent = text;
   $('layer-form').hidden = true;
   renderFound();
-  $<HTMLDetailsElement>('warnings').open = false;
+  showNotes(false);
   draft = structuredClone(checks);
   unsaved = false;
   lit = null;

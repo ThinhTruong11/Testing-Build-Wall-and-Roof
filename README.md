@@ -22,7 +22,8 @@ Then open the address it prints. `npm run build` runs the type check and makes t
   schedule, then door and window blocks. Blocks ending in `_E1` to `_E8` are elevations and give the head heights. The rules are in `docs/quy-tac-tuong.md` (in Vietnamese).
 - The slab comes from layer `GENERIC-Slab` (or `GENERIC-Footing`), its levels from the blocks `Floor RL` and its steps from
   the blocks `Step Symbol - Metric`, with a rebate under brick and Hebel. The rules are in `docs/quy-tac-san.md` (in Vietnamese).
-- The panel on the right lists what was found. **Warning notes** holds what to check. Click a note to light up its parts
+- **Project properties**, under the project name, gives the totals for the whole house. Click its title to fold it.
+  The panel on the right shows the part you click. **Warning notes**, beside **Floor plan**, opens the list of what to check. Click a note to light up its parts
   in the model and on the plan, and tick Yes or No; after No on a number, fill in the right one. **Save** below the
   notes builds the model and the plan again. Answers are kept like the other changes. Click a wall for its type and layers. Click a
   door or window to change its type, height, sill or head, or its distance from the
@@ -40,7 +41,7 @@ Then open the address it prints. `npm run build` runs the type check and makes t
   - **Export to HCT-ResiD**: a `.model.json` file for **Open model or project** in HCT-ResiD, with the walls, openings,
     a slab made from the outline of the walls, and the roof as hip, gable, skillion and flat blocks. The message tells how far off the roof is.
 - **Show a sample house** shows a made-up house, to see what a rebuilt one will look like.
-- The project or house name, top left: taken from the file name, click it to change it. It is saved in the project.
+- The project name, top left, is taken from the file name. Change it in **Project properties**. It is saved in the project.
 - **3D model** and **Floor plan** views, bottom left. Wheel zooms, wheel drag moves, right drag turns the 3D view.
 - The **view cube**: click a face, edge or corner to look from there, drag it to turn the house, or click the
   small house for the starting view. The ring shows north.

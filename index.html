@@ -8,7 +8,7 @@
   </head>
   <body>
     <header class="bar">
-      <input id="name" class="name" aria-label="Project or house name" title="Project or house name: click to change it" spellcheck="false" />
+      <span id="name" class="name"></span>
       <span id="source" class="source"></span>
       <button id="file-button" class="open" popovertarget="file-menu">File</button>
       <div id="file-menu" class="menu" popover aria-label="File">
@@ -23,12 +23,24 @@
       <input id="file" type="file" accept=".dxf,.dwg,.json,.wallroof" hidden />
     </header>
 
+    <!-- the whole project, right under its name; it lies over the corner of the tools and the view -->
+    <details id="project" class="project" open hidden>
+      <summary>Project properties</summary>
+      <label class="project-name">Project name <input id="project-name" autocomplete="off" spellcheck="false" /></label>
+      <dl id="found"></dl>
+    </details>
+
     <!-- the tools go in this strip once they are built -->
     <div id="tools" class="tools"><button id="side-open" class="fold" aria-label="Show the panel" title="Show the panel" aria-expanded="false" aria-controls="side"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M2 3h12v10H2zM10 3v10M7 6 5 8l2 2" /></svg></button></div>
 
     <main id="viewport" class="viewport">
       <div id="notice" class="notice" role="status"></div>
       <button id="fit" class="fit">Zoom to house</button>
+      <section id="warnings" class="warnings" aria-labelledby="warnings-title" hidden>
+        <h2 id="warnings-title">Warning notes <button id="warnings-close" type="button" aria-label="Close the warning notes">&times;</button></h2>
+        <ul id="notes" class="notes"></ul>
+        <div class="notes-end"><span id="notes-state"></span><button id="notes-save" type="button" class="primary" disabled>Save</button></div>
+      </section>
       <div id="empty" class="empty">
         <h1 id="empty-title"></h1>
         <p id="empty-text"></p>
@@ -62,17 +74,7 @@
     <aside id="side" class="side">
       <button id="side-close" class="fold" aria-label="Hide the panel" title="Hide the panel" aria-expanded="true" aria-controls="side"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M2 3h12v10H2zM10 3v10M5 6l2 2-2 2" /></svg></button>
       <section id="selected" aria-live="polite"></section>
-
-      <section>
-        <h2>From the drawing</h2>
-        <dl id="found"></dl>
-        <details id="warnings" class="warnings" hidden>
-          <summary>Warning notes <span id="warning-count"></span></summary>
-          <ul id="notes" class="notes"></ul>
-          <div class="notes-end"><span id="notes-state"></span><button id="notes-save" type="button" class="primary" disabled>Save</button></div>
-        </details>
-        <p class="note">For layout only. Nothing here is design checked.</p>
-      </section>
+      <p class="note layout-only">For layout only. Nothing here is design checked.</p>
     </aside>
 
     <footer class="status">
@@ -80,6 +82,7 @@
         <button data-tab="3d" aria-pressed="true">3D model</button>
         <button data-tab="plan" aria-pressed="false">Floor plan</button>
       </div>
+      <button id="warnings-open" class="warnings-open" aria-expanded="false" aria-controls="warnings" hidden>Warning notes <span id="warning-count"></span></button>
       <span id="hint"></span>
       <span id="coords"></span>
     </footer>
