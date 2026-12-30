@@ -22,7 +22,7 @@ Then open the address it prints. `npm run build` runs the type check and makes t
   schedule, then door and window blocks. Blocks ending in `_E1` to `_E8` are elevations and give the head heights. The rules are in `docs/quy-tac-tuong.md` (in Vietnamese).
 - The slab comes from layer `GENERIC-Slab` (or `GENERIC-Footing`), its levels from the blocks `Floor RL` and its steps from
   the blocks `Step Symbol - Metric`, with a rebate under brick and Hebel. The rules are in `docs/quy-tac-san.md` (in Vietnamese).
-- **Project properties**, under the project name, gives the totals for the whole house. Click its title to fold it.
+- **Project properties** gives the totals for the whole house. The button before the project name opens it, and a click anywhere else closes it.
   The panel on the right shows the part you click. **Warning notes**, beside **Floor plan**, opens the list of what to check. Click a note to light up its parts
   in the model and on the plan, and tick Yes or No; after No on a number, fill in the right one. **Save** below the
   notes builds the model and the plan again. Answers are kept like the other changes. Click a wall for its type and layers. Click a

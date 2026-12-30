@@ -404,6 +404,7 @@ const nameBox = $<HTMLInputElement>('project-name');
 function setName(name: string) {
   nameBox.value = name;
   nameBox.title = name;
+  nameBox.disabled = !house;
   $('name').textContent = name;
   $('name').title = name;
   document.title = `${name} - Wall and Roof`;
@@ -676,22 +677,11 @@ function showNotes(on: boolean) {
   $('warnings-open').setAttribute('aria-expanded', String(on));
   if (!on) light(null);
 }
-/** The project properties and the notes share the left side: where there is no room for both, the one just opened stays. */
-function overlap() {
-  const [project, notes] = [$('project'), $('warnings')].map((e) => e.getBoundingClientRect());
-  return !!notes.height && project.bottom > notes.top && project.top < notes.bottom;
-}
-$('project').addEventListener('toggle', () => {
-  if ($<HTMLDetailsElement>('project').open && overlap()) showNotes(false);
-});
 function closeNotes() {
   showNotes(false);
   $('warnings-open').focus();
 }
-$('warnings-open').addEventListener('click', () => {
-  showNotes(!!$('warnings').hidden);
-  if (overlap()) $<HTMLDetailsElement>('project').open = false;
-});
+$('warnings-open').addEventListener('click', () => showNotes(!!$('warnings').hidden));
 $('warnings-close').addEventListener('click', closeNotes);
 $('warnings').addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
@@ -718,7 +708,6 @@ function show(h: House | null, name: string, source: string, title = '', text = 
   for (const id of ['save', 'save-as']) $<HTMLButtonElement>(id).disabled = !h || !doc;
   all<HTMLButtonElement>('[id^=export-]').forEach((b) => (b.disabled = !h));
   $('empty').hidden = !!h;
-  $('project').hidden = !h;
   $('empty-title').textContent = title;
   $('empty-text').textContent = text;
   $('layer-form').hidden = true;

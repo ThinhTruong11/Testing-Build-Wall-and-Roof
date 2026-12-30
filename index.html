@@ -8,6 +8,7 @@
   </head>
   <body>
     <header class="bar">
+      <button id="project-button" class="project-button" aria-label="Project properties" title="Project properties" popovertarget="project"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M2 3h12v10H2zM6 3v10" /></svg></button>
       <span id="name" class="name"></span>
       <span id="source" class="source"></span>
       <button id="file-button" class="open" popovertarget="file-menu">File</button>
@@ -23,12 +24,12 @@
       <input id="file" type="file" accept=".dxf,.dwg,.json,.wallroof" hidden />
     </header>
 
-    <!-- the whole project, right under its name; it lies over the corner of the tools and the view -->
-    <details id="project" class="project" open hidden>
-      <summary>Project properties</summary>
+    <!-- the whole project, right under its name: opened by the button, closed by a click anywhere else -->
+    <aside id="project" class="project" popover aria-labelledby="project-title">
+      <h2 id="project-title">Project properties</h2>
       <label class="project-name">Project name <input id="project-name" autocomplete="off" spellcheck="false" /></label>
       <dl id="found"></dl>
-    </details>
+    </aside>
 
     <!-- the tools go in this strip once they are built -->
     <div id="tools" class="tools"><button id="side-open" class="fold" aria-label="Show the panel" title="Show the panel" aria-expanded="false" aria-controls="side"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M2 3h12v10H2zM10 3v10M7 6 5 8l2 2" /></svg></button></div>
