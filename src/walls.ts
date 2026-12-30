@@ -10,6 +10,7 @@
 import type { Drawing, Hatch, Segment } from './dxf.ts';
 import { wallAround, type House, type Leaf, type Material, type Opening, type P2, type Side, type Station, type Wall, type Given, type Note } from './house.ts';
 import type { Placed } from './elevations.ts';
+import { bareBrick, framesFromHatch } from './frame.ts';
 import { isWallLayer, layerName, type LayerChoice } from './layers.ts';
 import { wallHeight } from './levels.ts';
 import { findOpenings, type Place, type Strip } from './openings.ts';
@@ -37,8 +38,8 @@ const TOL = 2;
 const dot = (a: P2, b: P2) => a[0] * b[0] + a[1] * b[1];
 
 /** Lines of one direction, by their place across it (c) and their ends along it (t). */
-interface Line { c: number; t0: number; t1: number; layer: string }
-interface Direction { u: P2; n: P2; lines: Line[] }
+export interface Line { c: number; t0: number; t1: number; layer: string }
+export interface Direction { u: P2; n: P2; lines: Line[] }
 /** A length of wall: the place of every line in it, lowest first. */
 interface Piece {
   dir: Direction;
@@ -51,7 +52,7 @@ interface Piece {
 /** Where a leaf stops: at the line n . p = c */
 interface Cut { n: P2; c: number }
 interface Skin { material: Material; lo: number; hi: number; cuts: [Cut | null, Cut | null] }
-interface Found extends Piece {
+export interface Found extends Piece {
   lo: number;
   hi: number;
   layers: string[];
@@ -649,16 +650,32 @@ export function readWalls(d: Drawing, choice: LayerChoice, given: Given = {}): H
   if (curves) notes.push({ text: `${plural(curves, 'curve or other shape', 'curves or other shapes')} on the wall layer not read. Curved walls are left out.` });
 
   const dirs = directions(raw.map((s) => ({ layer: s.layer, a: local(s.a), b: local(s.b) })));
-  const found = runThrough(choose(clearCorners(dirs.flatMap((dir) => (dir.lines.length > 1 ? pieces(dir) : [])))).map((p): Found => ({
+  const addLines = (dir: Direction, lines: Line[]) => {
+    if (lines.length) dir.lines = joinLines([...dir.lines, ...lines]);
+  };
+  for (const [dir, lines] of framesFromHatch(dirs, d.hatches, local)) addLines(dir, lines);
+  const find = () => runThrough(choose(clearCorners(dirs.flatMap((dir) => (dir.lines.length > 1 ? pieces(dir) : [])))).map((p): Found => ({
     ...p, lo: lo(p), hi: hi(p), joined: [false, false], reach: [0, 0], skins: [],
     layers: [...new Set(p.dir.lines.filter((l) => l.c >= lo(p) - 1 && l.c <= hi(p) + 1 && l.t0 < p.t1 && l.t1 > p.t0).map((l) => l.layer))],
   })));
-  if (!found.length) return null;
-
-  const joints = junctions(found);
-  const open = gaps(found);
-  const isOutside = outside(found, open, size);
   const cell = Math.max(50, Math.max(...size) / 1200);
+  const lookRound = (found: Found[]) => {
+    const joints = junctions(found);
+    const open = gaps(found);
+    return { found, joints, open, isOutside: outside(found, open, size) };
+  };
+  let plan = lookRound(find());
+  if (!plan.found.length) return null;
+  // Brick and a cavity with nothing behind them: the frame is not drawn, so it is put there unless the user says no.
+  const bare = bareBrick(plan.found, (w) => outdoorSide(w, plan.isOutside, cell));
+  const frameNotes = bare.map(({ wall, line, place }) => {
+    if (given.frames?.[place] !== false) addLines(wall.dir, [line]);
+    const note: Note = { text: `An outside wall ${plural(Math.round(length(wall)), 'mm', 'mm')} long has only 110 brick and a 50 cavity on the drawing. Is there a 90 timber frame behind it? No builds it as drawn, 160 thick.`, ask: { key: 'frames', place } };
+    notes.push(note);
+    return { note, wall };
+  });
+  if (bare.length) plan = lookRound(find());
+  const { found, joints, open, isOutside } = plan;
   const bricks = d.hatches.filter((h: Hatch) => h.pattern === 'ANSI32' && isWallLayer(h.layer)).map((h): Bricks => {
     const loops = h.loops.map((l) => l.map(local));
     const [xs, ys] = [0, 1].map((k) => loops.flat().map((p) => p[k]));
@@ -814,6 +831,7 @@ export function readWalls(d: Drawing, choice: LayerChoice, given: Given = {}): H
   }));
 
   for (const n of aboutWalls) n.on = walls.map((w) => w.id);
+  for (const { note, wall } of frameNotes) note.on = order.flatMap((w, i) => (w.dir === wall.dir && w.t0 < wall.t1 && w.t1 > wall.t0 && w.lo <= wall.lo + TOL && w.hi >= wall.hi - TOL ? [walls[i].id] : []));
   for (const [n, on] of aboutOpenings) n.on = [...openings.filter((_, i) => on.includes(decided[i].place)).map((o) => o.id), ...filled.filter((p) => on.includes(p)).map((p) => walls[p.wall].id)];
   const checks = walls.filter((w) => w.check && w.leaves.length);
   for (const w of checks) {

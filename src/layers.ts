@@ -11,6 +11,9 @@ export const layerName = (layer: string) => layer.split(/\||\$\d+\$/).pop()!.toU
 
 export const isWallLayer = (layer: string) => layerName(layer) === WALL_LAYER;
 
+/** Hatch that fills the timber frame of a wall, such as solid on A-WALL-PATT; ANSI32 is brick. */
+export const isFrameHatch = (layer: string, pattern: string) => pattern !== 'ANSI32' && (isWallLayer(layer) || PARTS.some((p) => layerName(layer).includes(p)));
+
 export interface LayerChoice {
   layers: string[];
   /** a name so plain that the user should check it */

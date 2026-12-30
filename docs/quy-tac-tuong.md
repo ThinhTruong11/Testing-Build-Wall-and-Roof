@@ -52,6 +52,14 @@ dấu cách (`INTERNAL_WALL` như `INTERNAL WALL`). Layer từ file xref cũng t
 - Bề dày lớp gạch lấy theo vùng hatch: 110 là một lớp gạch, 230 là full brick, hai vùng 110 là gạch đôi.
 - Hatch được ưu tiên hơn bảng ở mục 1. Tường không có hatch này thì vẫn tra bảng theo tổng bề dày.
 
+### Tường gạch mất nét mặt trong
+
+Khi bản vẽ có đủ nét gạch 110 và khe hở nhưng nét mặt trong của khung gỗ bị mất hoặc chỉ còn vài mẩu:
+
+1. Khung gỗ có hatch (không phải `ANSI32`, trên layer tường như `A-WALL-PATT`) dày 90: lấy mép hatch làm nét mặt trong.
+2. Không có hatch, mà tường ngoài có đúng kiểu gạch 110 + khe hở 50: thêm khung gỗ 90 phía trong nhà. App hỏi riêng từng
+   tường trong Warning notes. `Yes` thì giữ khung gỗ, `No` thì dựng đúng như nét vẽ, dày 160.
+
 ### Các con số
 
 | Quy tắc | Giá trị |
@@ -127,7 +135,7 @@ Mỗi khoảng trống trên đường tường được xét lần lượt từ
    Text chỉ có một con số từ 450 tới 6500, ví dụ `820`: cửa đi không tên, rộng 820 mm. App báo lại số cửa đọc kiểu này.
    Kiểu ký hiệu tên ở trên, số ngay dưới tên, số viết xoay 90° bên cạnh: `W07`, `1810`, `1200` là cửa W07, rộng 1810,
    cao 1200. `SILL @1000` gần đó là đáy cửa cao 1000 so với mặt sàn, nên đỉnh cửa ở 2200. Mỗi `SILL` đi với cửa sổ
-   gần nhất. Có cả sill và chiều cao trong text thì ưu tiên text, elevation lệch quá 50 thì app báo lại.
+   gần nhất. File làm mất góc xoay của số cao thì app nhận theo vị trí: bên phải, dưới tên. Có cả sill và chiều cao trong text thì ưu tiên text, elevation lệch quá 50 thì app báo lại.
 2. Bảng `DOOR SCHEDULE` hoặc `OPENING SCHEDULE`, tra theo tên cửa (`W1`, `D02`, `SD01`, `GD1`).
 3. Cỡ ghi trong tên block, ví dụ `820 x 2400`.
 4. Số mặc định, ghi "assumed": cửa đi bệ 0, đỉnh 2100; cửa sổ bệ 900, đỉnh 2100.

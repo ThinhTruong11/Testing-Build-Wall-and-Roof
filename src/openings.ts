@@ -94,12 +94,14 @@ function readMarks(texts: Text[]): Map<Text, { width: Text; height: Text | null 
     const v: P2 = [(b.mid[0] - a.mid[0]) / (a.height || 1), (b.mid[1] - a.mid[1]) / (a.height || 1)];
     return { x: dot(v, a.way), y: dot(v, [-a.way[1], a.way[0]]), turned: Math.abs(dot(a.way, b.way)) };
   };
-  const pick = (fits: (p: ReturnType<typeof from>) => boolean, of: Text[]) => pairUp(of.flatMap((a) => numbers.flatMap((b) => {
+  const pick = (fits: (p: ReturnType<typeof from>) => boolean, of: Text[], list: Text[]) => pairUp(of.flatMap((a) => list.flatMap((b) => {
     const p = from(a, b);
     return fits(p) ? [{ a, b, score: Math.hypot(p.x, p.y) }] : [];
   })));
-  const widths = pick(({ x, y, turned }) => turned > 0.99 && Math.abs(x) <= 2.5 && y <= -0.8 && y >= -3, names);
-  const heights = pick(({ x, y, turned }) => turned < 0.1 && Math.abs(x) >= 0.5 && Math.abs(x) <= 4.5 && y <= 1 && y >= -3.5, [...widths.keys()]);
+  const widths = pick(({ x, y, turned }) => turned > 0.99 && Math.abs(x) <= 2.5 && y <= -0.8 && y >= -3, names, numbers);
+  const others = new Set(widths.values());
+  // some files have lost the turn of the height: then it is known by its place, to the right
+  const heights = pick(({ x, y, turned }) => (turned < 0.1 ? Math.abs(x) >= 0.5 : x >= 1.5) && Math.abs(x) <= 4.5 && y <= 1 && y >= -3.5, [...widths.keys()], numbers.filter((t) => !others.has(t)));
   return new Map([...widths].map(([t, width]) => [t, { width, height: heights.get(t) ?? null }]));
 }
 

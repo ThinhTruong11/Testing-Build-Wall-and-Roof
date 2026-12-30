@@ -171,6 +171,8 @@ export interface Given {
   steps?: Record<string, number>;
   /** short pieces that are a wall, or are not, by their place */
   pieces?: Record<string, boolean>;
+  /** outside walls with only brick on the drawing that have a frame behind it, or not, by their place */
+  frames?: Record<string, boolean>;
   /** gaps with nothing written by them that are a door, or are not, by their place */
   doors?: Record<string, boolean>;
   /** openings of another width than their text that are one, or are wall, by their place */
@@ -181,7 +183,7 @@ export type Ask =
   | { key: 'wallHeight' | 'pitch' | 'roofAbove' | 'slabThickness' | 'rebateDepth'; name: string; value: number; min: number; max: number }
   | { key: 'steps'; place: string; name: string; value: number; min: number; max: number }
   | { key: 'unit'; value: number }
-  | { key: 'pieces' | 'doors' | 'widths'; place: string };
+  | { key: 'pieces' | 'doors' | 'widths' | 'frames'; place: string };
 /** Something to check, answered yes or no. Fix tells what to do when it is wrong. */
 export interface Note {
   text: string;

@@ -473,9 +473,9 @@ let lit: string | null = null;
 const noteKey = ({ text, ask }: Note) => (!ask ? text : 'place' in ask ? `${ask.key} ${ask.place}` : ask.key);
 
 /** the ones answered with a yes or no that changes the model */
-type YesNo = Extract<Ask, { key: 'pieces' | 'doors' | 'widths' }>;
+type YesNo = Extract<Ask, { key: 'pieces' | 'doors' | 'widths' | 'frames' }>;
 type Value = Exclude<Ask, YesNo>;
-const isYesNo = (ask: Ask): ask is YesNo => ask.key === 'pieces' || ask.key === 'doors' || ask.key === 'widths';
+const isYesNo = (ask: Ask): ask is YesNo => ask.key === 'pieces' || ask.key === 'doors' || ask.key === 'widths' || ask.key === 'frames';
 
 const valueOf = (ask: Value) => (ask.key === 'steps' ? draft.given.steps?.[ask.place] : draft.given[ask.key]);
 function setValue(ask: Value, v: number | undefined) {
