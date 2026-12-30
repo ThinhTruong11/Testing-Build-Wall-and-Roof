@@ -21,7 +21,7 @@
         <button id="export-3d">Export to 3D Model</button>
         <button id="export-resid">Export to HCT-ResiD</button>
       </div>
-      <input id="file" type="file" accept=".dxf,.dwg,.json,.wallroof" hidden />
+      <input id="file" type="file" accept=".dxf,.dwg,.json,.wallroof" multiple hidden />
     </header>
 
     <!-- the whole project, right under its name: opened by the button, closed by a click anywhere else -->
@@ -29,6 +29,7 @@
       <h2 id="project-title">Project properties</h2>
       <label class="project-name">Project name <input id="project-name" autocomplete="off" spellcheck="false" /></label>
       <dl id="found"></dl>
+      <div id="storey-tools" class="storey-tools" hidden><span id="line-up"></span><button id="change-storeys" class="open">Change storeys</button></div>
     </aside>
 
     <!-- the tools go in this strip once they are built -->
@@ -46,8 +47,8 @@
         <h1 id="empty-title"></h1>
         <p id="empty-text"></p>
         <form id="layer-form" hidden>
-          <select id="layer" aria-label="Wall layer"></select>
-          <button class="primary">Use this layer</button>
+          <div id="layer-rows"></div>
+          <button id="layer-use" class="primary">Use this layer</button>
         </form>
         <div><button id="open-main" class="primary">Open drawing</button><button id="sample" class="open">Show a sample house</button></div>
       </div>
@@ -83,6 +84,7 @@
         <button data-tab="3d" aria-pressed="true">3D model</button>
         <button data-tab="plan" aria-pressed="false">Floor plan</button>
       </div>
+      <label id="storey-label" class="storey" hidden>Storey <select id="storey"></select></label>
       <button id="warnings-open" class="warnings-open" aria-expanded="false" aria-controls="warnings" hidden>Warning notes <span id="warning-count"></span></button>
       <span id="hint"></span>
       <span id="coords"></span>

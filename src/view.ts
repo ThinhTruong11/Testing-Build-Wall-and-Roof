@@ -96,6 +96,12 @@ export class HouseView {
   private lit = new Set<string>();
   private lights = new THREE.Group();
   private house: House | null = null;
+  /** the storeys each part is on, by its id; empty for a house from one drawing */
+  private on = new Map<string, number[]>();
+  /** the storeys shown, or null for all */
+  private storeys: Set<number> | null = null;
+  /** takes the next click as a place on the plan */
+  private placing: ((at: P2) => void) | null = null;
   private section: Section | null = null;
   private cut = new THREE.Group();
   private turning = 0;
@@ -131,7 +137,11 @@ export class HouseView {
     });
     canvas.addEventListener('wheel', () => this.stop(), { capture: true, passive: true });
     canvas.addEventListener('pointerup', (e) => {
-      if (e.button === 0 && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 5) this.onSelect(this.pick(e));
+      if (e.button === 0 && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 5) {
+        const at = this.placing && this.ray(e).ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), 0), new THREE.Vector3());
+        if (at) this.placing!([at.x / MM, at.y / MM]);
+        else this.onSelect(this.pick(e));
+      }
     });
     canvas.addEventListener('pointermove', (e) => {
       const p = this.ray(e).ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), 0), new THREE.Vector3());
@@ -145,18 +155,21 @@ export class HouseView {
   }
 
   /** Show a house, or an empty drawing area. */
-  setHouse(h: House | null) {
+  setHouse(h: House | null, on = new Map<string, number[]>()) {
+    this.storeys = null;
+    this.placing = null;
     this.selected = null;
     this.lit.clear();
-    this.rebuild(h);
+    this.rebuild(h, on);
     this.look(HOME, false);
     this.fitPlan();
     this.paint();
   }
 
   /** Draw the house again after a change, seen from the same place. */
-  rebuild(h: House | null) {
+  rebuild(h: House | null, on = new Map<string, number[]>()) {
     this.house = h;
+    this.on = on;
     for (const g of [this.groups.walls, this.groups.roof, this.groups.slab, this.panes]) {
       g.traverse((o) => { if (o instanceof THREE.Mesh || o instanceof THREE.LineSegments) o.geometry.dispose(); });
       g.clear();
@@ -179,7 +192,10 @@ export class HouseView {
       this.panes.add(pane);
     }
     // not on the floor plan, where it would darken the wall below
-    for (const { id, leaves, wall } of parapets(h)) for (const leaf of leaves) this.add('walls', id, leafGeometry(leaf), leafMaterials[leaf.material], wall.floor, 'over');
+    for (const { id, leaves, wall } of parapets(h)) {
+      if (this.on.has(wall.id)) this.on.set(id, this.on.get(wall.id)!);
+      for (const leaf of leaves) this.add('walls', id, leafGeometry(leaf), leafMaterials[leaf.material], wall.floor, 'over');
+    }
     for (const f of h.roof?.faces ?? []) this.add('roof', f.id, roofGeometry(f, h.roof!.thickness), materials.roof, f.floor);
     const flat = (p: P2[]) => p.map(([x, y]) => new THREE.Vector2(x * MM, y * MM));
     // the ground is just under the lowest slab
@@ -192,6 +208,21 @@ export class HouseView {
       this.add('slab', s.id, solid, s.timber ? materials.timberFloor : materials.slab, s.floor);
     }
   }
+
+  /** Show only some storeys, or null for all of them. */
+  showStoreys(which: number[] | null) {
+    this.storeys = which && new Set(which);
+    this.paint();
+  }
+
+  /** Take clicks as places on the plan, or null to pick parts again. */
+  takePlace(take: ((at: P2) => void) | null) {
+    this.placing = take;
+    this.renderer.domElement.style.cursor = take ? 'crosshair' : '';
+  }
+
+  /** Is it on a storey that is shown? */
+  private isOn = (id: string) => !this.storeys || !this.on.has(id) || this.on.get(id)!.some((s) => this.storeys!.has(s));
 
   select(id: string | null) {
     this.selected = id;
@@ -207,7 +238,7 @@ export class HouseView {
   private paintLights() {
     this.lights.clear();
     for (const g of [this.groups.walls, this.groups.roof, this.groups.slab, this.panes]) g.children.forEach((o, i) => {
-      if (!(o instanceof THREE.Mesh) || !this.lit.has(o.userData.id)) return;
+      if (!(o instanceof THREE.Mesh) || !this.lit.has(o.userData.id) || !this.isOn(o.userData.id)) return;
       // these share their shapes with the model, so there is nothing of their own to dispose of
       const mesh = new THREE.Mesh(o.geometry, litMaterial);
       mesh.renderOrder = 1;
@@ -394,7 +425,7 @@ export class HouseView {
     const mesh = new THREE.Mesh(geometry, base);
     const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geometry, 5), edgeMaterial);
     mesh.userData = { id, base, at };
-    edges.userData = { at };
+    edges.userData = { id, at };
     this.groups[part].add(mesh, edges);
   }
 
@@ -403,11 +434,12 @@ export class HouseView {
       // the floor plan looks down on the walls, so the roof is left off it
       g.visible = this.shown[part] && !(part === 'roof' && this.tab === 'plan');
       // nor is the wall over a door or window: there the plan shows an opening
-      for (const o of g.children) o.visible = !(this.tab === 'plan' && o.userData.at === 'over');
+      if (g !== this.groups.grid) for (const o of g.children) o.visible = !(this.tab === 'plan' && o.userData.at === 'over') && this.isOn(o.userData.id);
       for (const o of g.children) if (o instanceof THREE.Mesh) o.material = o.userData.id === this.selected ? materials.selected : this.tab === 'plan' && part === 'walls' ? (o.userData.at ? materials.planWindow : materials.planWall) : this.tab === 'plan' && part === 'slab' ? (o.userData.base === materials.timberFloor ? materials.planTimber : materials.planSlab) : o.userData.base;
     }
     this.ruler.visible = this.mark === 'distance' || (this.mark === 'fall' && this.groups.roof.visible);
     this.panes.visible = this.groups.walls.visible;
+    for (const o of this.panes.children) o.visible = this.isOn(o.userData.id);
     for (const o of this.panes.children) (o as THREE.Mesh).material = o.userData.id === this.selected ? pickedPane : paneMaterial;
     this.paintCut();
     this.paintLights();
@@ -425,7 +457,7 @@ export class HouseView {
     for (const g of [this.groups.walls, this.groups.roof, this.groups.slab]) {
       if (!g.visible) continue;
       for (const o of g.children) {
-        if (!(o instanceof THREE.Mesh)) continue;
+        if (!(o instanceof THREE.Mesh) || !o.visible) continue;
         const { faces, edges } = cutFaces(o.geometry, s);
         for (const f of faces) this.cut.add(new THREE.Mesh(f, cutMaterial));
         for (const e of edges) this.cut.add(new THREE.LineLoop(e, cutEdgeMaterial));

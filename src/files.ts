@@ -9,7 +9,7 @@ export interface FileHandle {
 }
 interface Kind { description: string; accept: Record<string, string[]> }
 type Picker = (options: { types: Kind[]; suggestedName?: string }) => Promise<FileHandle>;
-const pickers = window as unknown as { showOpenFilePicker?: (options: { types: Kind[] }) => Promise<FileHandle[]>; showSaveFilePicker?: Picker };
+const pickers = window as unknown as { showOpenFilePicker?: (options: { types: Kind[]; multiple?: boolean }) => Promise<FileHandle[]>; showSaveFilePicker?: Picker };
 
 export const canPick = () => !!pickers.showOpenFilePicker && !!pickers.showSaveFilePicker;
 
@@ -25,7 +25,7 @@ async function picked<T>(ask: Promise<T>): Promise<T | null> {
 
 const kind = (description: string, ...endings: string[]): Kind => ({ description, accept: { 'application/octet-stream': endings } });
 
-export const pickOpen = async (description: string, ...endings: string[]) => (await picked(pickers.showOpenFilePicker!({ types: [kind(description, ...endings)] })))?.[0] ?? null;
+export const pickOpen = async (description: string, ...endings: string[]) => (await picked(pickers.showOpenFilePicker!({ types: [kind(description, ...endings)], multiple: true }))) ?? [];
 
 export const pickSave = (description: string, name: string) => picked(pickers.showSaveFilePicker!({ suggestedName: name, types: [kind(description, name.slice(name.lastIndexOf('.')))] }));
 

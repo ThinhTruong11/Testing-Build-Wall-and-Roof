@@ -62,6 +62,8 @@ export interface Opening {
   /** the way along the wall, and what is behind and ahead */
   u: P2;
   sides: [Side, Side];
+  /** its head as written on the drawing, when that is over the top of the wall */
+  full?: number;
   /** how far it has been moved from its place on the drawing */
   shift: number;
   /** new wall beside it after a move */
@@ -177,13 +179,20 @@ export interface Given {
   doors?: Record<string, boolean>;
   /** openings of another width than their text that are one, or are wall, by their place */
   widths?: Record<string, boolean>;
+  // for a house with a drawing for each storey
+  /** from floor to floor, by the names of the two storeys: GF-L1 */
+  ups?: Record<string, number>;
+  /** how far the upper one of two storeys is moved to stand over the lower one: GF-L1 x and GF-L1 y */
+  moves?: Record<string, number>;
+  /** openings over each other that are one, or are two, by the place of the lower one */
+  tall?: Record<string, boolean>;
 }
 /** What is asked, when it is more than yes or no: value is what the app assumes, and the user fills in another after No. */
 export type Ask =
   | { key: 'wallHeight' | 'pitch' | 'roofAbove' | 'slabThickness' | 'rebateDepth'; name: string; value: number; min: number; max: number }
-  | { key: 'steps'; place: string; name: string; value: number; min: number; max: number }
+  | { key: 'steps' | 'ups'; place: string; name: string; value: number; min: number; max: number }
   | { key: 'unit'; value: number }
-  | { key: 'pieces' | 'doors' | 'widths' | 'frames'; place: string };
+  | { key: 'pieces' | 'doors' | 'widths' | 'frames' | 'tall'; place: string };
 /** Something to check, answered yes or no. Fix tells what to do when it is wrong. */
 export interface Note {
   text: string;
@@ -191,6 +200,8 @@ export interface Note {
   fix?: string;
   /** the parts it is about, by id, to light up */
   on?: string[];
+  /** an opening is higher than the wall, and stops at its top */
+  stops?: boolean;
 }
 
 export interface Slab {
@@ -237,6 +248,8 @@ export interface House {
   heightAssumed: boolean;
   /** the highest point above the floor */
   top: number;
+  /** where its corner is in the drawing file, in mm */
+  origin?: P2;
   /** what the user should know about how the drawing was read */
   notes: Note[];
 }

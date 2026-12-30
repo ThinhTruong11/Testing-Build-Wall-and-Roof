@@ -12,6 +12,27 @@ export function label(text: string): 'floor' | 'ceiling' | null {
   return null;
 }
 
+/** The one floor level written on a plan, in metres; null for none or more than one. */
+export function floorLevel(texts: Text[]): number | null {
+  const found = new Set(texts.filter((t) => t.text.length <= 40 && label(t.text) === 'floor').flatMap((t) => {
+    const m = RL.exec(t.text) ?? BARE.exec(t.text);
+    return m ? [parseFloat(m[1])] : [];
+  }));
+  return found.size === 1 ? [...found][0] : null;
+}
+
+/** Floor levels with the name of their storey: FIRST FLOOR RL 28.500, in one text or in two beside each other. */
+export function storeyLevels(texts: Text[], nameIn: (text: string) => string | null): { name: string; rl: number }[] {
+  const names = texts.filter((t) => t.text.length <= 40 && label(t.text) !== 'ceiling' && nameIn(t.text));
+  return texts.filter((t) => t.text.length <= 40).flatMap((t) => {
+    const m = RL.exec(t.text) ?? (ONLY.test(t.text) || label(t.text) ? BARE.exec(t.text) : null);
+    if (!m || label(t.text) === 'ceiling') return [];
+    const far = (o: Text) => Math.hypot(o.at[0] - t.at[0], o.at[1] - t.at[1]);
+    const by = nameIn(t.text) ? t : names.filter((o) => far(o) <= 8 * Math.max(t.height, o.height)).sort((a, b) => far(a) - far(b))[0];
+    return by ? [{ name: nameIn(by.text)!, rl: parseFloat(m[1]) }] : [];
+  });
+}
+
 /** Ceiling level less floor level, in mm; null when not written or not sensible. */
 export function wallHeight(texts: Text[], unit: number): number | null {
   const found: Record<'floor' | 'ceiling', number[]> = { floor: [], ceiling: [] };

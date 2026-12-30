@@ -55,7 +55,7 @@ const sameShape = (a: P2[], b: P2[]) => {
 /** The answers to the notes: numbers and pieces filled in, and yes or no by the words of the note. */
 export interface Checks { given: Given; answers: Record<string, boolean> }
 
-const LIMITS: [Exclude<keyof Given, 'pieces' | 'doors' | 'widths' | 'frames' | 'steps' | 'thick' | 'rls' | 'timber'>, number, number][] = [['unit', 0.001, 100_000], ['wallHeight', 1500, 9000], ['pitch', 0, 75], ['roofAbove', 0, 3000], ['slabThickness', 50, 1000], ['rebateDepth', 0, 500]];
+const LIMITS: [Exclude<keyof Given, 'pieces' | 'doors' | 'widths' | 'frames' | 'steps' | 'thick' | 'rls' | 'timber' | 'ups' | 'moves' | 'tall'>, number, number][] = [['unit', 0.001, 100_000], ['wallHeight', 1500, 9000], ['pitch', 0, 75], ['roofAbove', 0, 3000], ['slabThickness', 50, 1000], ['rebateDepth', 0, 500]];
 const yesOrNo = (v: unknown): Record<string, boolean> => Object.fromEntries(Object.entries(v && typeof v === 'object' ? v : {}).filter(([, x]) => typeof x === 'boolean'));
 
 const numbers = (v: unknown, min: number, max: number): Record<string, number> => Object.fromEntries(Object.entries(v && typeof v === 'object' ? v : {}).filter(([, x]) => typeof x === 'number' && x >= min && x <= max));
@@ -63,7 +63,8 @@ const numbers = (v: unknown, min: number, max: number): Record<string, number> =
 /** Takes only what makes sense from a file or the browser. */
 export function goodChecks(v: Partial<Checks> | null | undefined): Checks {
   const given: Given = { pieces: yesOrNo(v?.given?.pieces), doors: yesOrNo(v?.given?.doors), widths: yesOrNo(v?.given?.widths), frames: yesOrNo(v?.given?.frames),
-    steps: numbers(v?.given?.steps, -5000, 5000), thick: numbers(v?.given?.thick, 50, 1000), rls: numbers(v?.given?.rls, -500, 9000), timber: yesOrNo(v?.given?.timber) };
+    steps: numbers(v?.given?.steps, -5000, 5000), thick: numbers(v?.given?.thick, 50, 1000), rls: numbers(v?.given?.rls, -500, 9000), timber: yesOrNo(v?.given?.timber),
+    ups: numbers(v?.given?.ups, 2000, 9000), moves: numbers(v?.given?.moves, -1e6, 1e6), tall: yesOrNo(v?.given?.tall) };
   for (const [name, min, max] of LIMITS) {
     const n = v?.given?.[name];
     if (typeof n === 'number' && n >= min && n <= max) given[name] = n;

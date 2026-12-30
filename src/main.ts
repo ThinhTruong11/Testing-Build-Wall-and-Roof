@@ -3,12 +3,13 @@ import { Vector3 } from 'three';
 import './style.css';
 import { commandLine, CommandError, type Command } from './command';
 import { DrawingError, readDxf, type Drawing } from './dxf';
-import { planLines, toDxf } from './export';
+import { plansBeside, toDxf } from './export';
 import { canPick, download, fileName, pickOpen, pickSave, write, type FileHandle } from './files';
 import { sampleHouse, slopeArea, type Ask, type Given, type House, type Note, type Opening, type Slab, type OpeningKind, type P2, type RoofFace, type Wall } from './house';
 import { lineLayers, wallLayers, type LayerChoice } from './layers';
 import { moveOpening, reach, toCorner } from './move';
 import { DOOR_HEAD, WINDOW_HEAD, WINDOW_SILL } from './openings';
+import { cornerNear, joinStoreys, nameStoreys, placed, rank, stack, startOf, storeyOf, STOREYS, type Joined, type Storey, type Tall } from './storeys';
 import { planPdf } from './pdf';
 import { isProject, PROJECT_ENDINGS, PROJECT_FILE, readProject, writeProject } from './project';
 import { CLOSE, toResid } from './resid';
@@ -23,6 +24,38 @@ import { readWalls } from './walls';
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const all = <T extends HTMLElement>(selector: string) => [...document.querySelectorAll<T>(selector)];
 
+/** a drawing's text, as it goes into a project, and how it is read */
+interface Doc { text: string; source: string; layer: string | null; read?: { drawing: Drawing; choice: LayerChoice } }
+/** Answers to notes: checks are in use, draft is on screen until it is saved. */
+interface Answers { checks: Checks; draft: Checks }
+/** One drawing with everything changed on it. A house can have one for each storey. */
+interface Level extends Storey, Answers {
+  /** null for the sample house */
+  doc: Doc | null;
+  /** what was put back from the last time this file was open */
+  last: string[];
+  /** changed openings, as they were read from the drawing */
+  drawn: Map<Opening, Drawn>;
+  /** changed roof faces, as they were read from the drawing */
+  drawnFaces: Map<RoofFace, DrawnFace>;
+  /** changes saved for this file that fit nothing on it */
+  noPlace: SavedOpening[];
+  noFace: SavedPitch[];
+}
+const newLevel = (name: string, house: House, doc: Doc | null = null): Level => ({
+  name, house, doc, drawing: doc?.read?.drawing ?? null, by: [0, 0], floor: 0, checks: goodChecks(null), draft: goodChecks(null), last: [], drawn: new Map(), drawnFaces: new Map(), noPlace: [], noFace: [],
+});
+
+/** the drawings, lowest storey first */
+let levels: Level[] = [];
+/** the one the picked part is on */
+let cur: Level;
+/** the openings through more than one storey, and the notes about the storeys together */
+let tall: Tall[] = [];
+let jointNotes: Note[] = [];
+let joint: Answers = { checks: goodChecks(null), draft: goodChecks(null) };
+let joined: Joined | null = null;
+/** the whole house as shown, with every storey in its place */
 let house: House | null = null;
 let selected: string | null = null;
 const view = new HouseView($('viewport'));
@@ -44,29 +77,24 @@ function rows(list: [string, string][]): HTMLElement[] {
 const KINDS: OpeningKind[] = ['window', 'door', 'doorway', 'gap'];
 const LEAST_HEIGHT = 100;
 type Drawn = Pick<Opening, 'kind' | 'sill' | 'head' | 'assumed' | 'from' | 'shift'>;
-/** changed openings, as they were read from the drawing */
-const drawn = new Map<Opening, Drawn>();
-
-/** the drawing that is open, and the changes saved for it that fit nothing on it */
-let openFile = '';
 /** where changes are kept as they are made: a project keeps them only when it is saved */
 let store: Store = localStorage;
-let noPlace: SavedOpening[] = [];
-let noFace: SavedPitch[] = [];
 const NOT_KEPT = 'This browser does not let the change be saved, so it is lost when the file is closed.';
 
 const asDrawn = (o: Opening): Drawn => ({ kind: o.kind, sill: o.sill, head: o.head, assumed: o.assumed, from: o.from, shift: o.shift });
-const openingsNow = () => [...noPlace, ...[...drawn].map(([o, was]) => openingToSave(o, was))];
+const openingsNow = (l: Level) => [...l.noPlace, ...[...l.drawn].map(([o, was]) => openingToSave(o, was))];
 function keepOpenings(): boolean {
   setChanged(true);
-  return saveOpenings(store, openFile, openingsNow());
+  return levels.map((l) => saveOpenings(store, l.doc?.source ?? '', openingsNow(l))).every(Boolean);
 }
 
 /** Puts back the doors and windows changed the last time this file was open, and says so. */
-function lastOpenings(h: House, again: SavedOpening[] | null = null): string[] {
-  const found = matchOpenings(h, h.openings ? again ?? loadOpenings(store, openFile) : [], !!again);
-  noPlace = found.noPlace;
-  for (const { opening } of found.use) drawn.set(opening, asDrawn(opening));
+function lastOpenings(l: Level, again: SavedOpening[] | null = null): string[] {
+  const h = l.house;
+  const found = matchOpenings(h, h.openings && l.doc ? again ?? loadOpenings(store, l.doc.source) : [], !!again);
+  const { noPlace } = found;
+  l.noPlace = noPlace;
+  for (const { opening } of found.use) l.drawn.set(opening, asDrawn(opening));
   const short = putBack(h, found.use);
   const count = (n: number) => `${n} ${n === 1 ? 'opening' : 'openings'}`;
   return [
@@ -77,16 +105,67 @@ function lastOpenings(h: House, again: SavedOpening[] | null = null): string[] {
   ];
 }
 
-/** Puts new values on an opening and builds the wall round it again. */
-function setOpening(o: Opening, to: Partial<Drawn>, message = '') {
-  if (!drawn.has(o)) drawn.set(o, asDrawn(o));
-  const { shift = o.shift, ...rest } = to;
-  Object.assign(o, { from: 'Changed by you', ...rest });
-  // this also builds the wall under and over it again
-  moveOpening(house!, o, shift);
-  const kept = keepOpenings() ? '' : NOT_KEPT;
-  view.rebuild(house);
+/** An opening with its other parts, when it goes through more than one storey, lowest first. */
+function wholeOf(o: Opening): { l: Level; o: Opening }[] {
+  const chain = tall.find((t) => t.some((x) => x.opening === o));
+  return chain ? chain.map((x) => ({ l: levels[x.storey], o: x.opening })) : [{ l: cur, o }];
+}
+
+/** Changes put back on only one part of an opening through more than one storey go to its other parts too. */
+function inLine() {
+  for (const chain of tall) {
+    const parts = chain.map((x) => ({ l: levels[x.storey], o: x.opening }));
+    const lead = parts.find((x) => x.l.drawn.has(x.o))?.o;
+    if (!lead) continue;
+    for (const { l, o } of parts) {
+      if (!l.drawn.has(o)) l.drawn.set(o, asDrawn(o));
+      Object.assign(o, { kind: lead.kind, from: 'Changed by you' });
+    }
+    // all of them go as far as the one that can go least
+    const go = (shift: number) => parts.map(({ l, o }) => {
+      moveOpening(l.house, o, shift * sameWay(lead, o));
+      return o.shift * sameWay(lead, o);
+    });
+    const got = go(lead.shift);
+    go(got.reduce((a, b) => (Math.abs(b) < Math.abs(a) ? b : a)));
+  }
+}
+
+/** Shows the whole house again after a change to one of the storeys. */
+function redraw() {
+  joined = joinStoreys(levels, tall);
+  house = joined.house;
+  view.rebuild(house, joined.on);
   renderFound();
+}
+
+/** The way along the wall can be the other way on another storey. */
+const sameWay = (a: Opening, b: Opening) => Math.sign(a.u[0] * b.u[0] + a.u[1] * b.u[1]) || 1;
+
+/** How far an opening can go, with all of its parts. */
+function reachOf(o: Opening): [number, number] {
+  const ends = wholeOf(o).map((x) => {
+    const way = sameWay(o, x.o);
+    return reach(x.l.house, x.o).map((v) => o.shift + (v - x.o.shift) * way).sort((a, b) => a - b);
+  });
+  return [Math.max(...ends.map((e) => e[0])), Math.min(...ends.map((e) => e[1]))];
+}
+
+/** Puts new values on an opening and builds the wall round it again. The sill is of its lowest part and the head of its highest. */
+function setOpening(o: Opening, to: Partial<Drawn>, message = '') {
+  const parts = wholeOf(o);
+  const { shift = o.shift, kind, sill, head, ...rest } = to;
+  // all parts stay in line, so none goes further than the others can
+  const [min, max] = reachOf(o);
+  const by = Math.min(max, Math.max(min, shift)) - o.shift;
+  parts.forEach(({ l, o: part }, i) => {
+    if (!l.drawn.has(part)) l.drawn.set(part, asDrawn(part));
+    Object.assign(part, { from: 'Changed by you', ...rest }, kind ? { kind } : {}, !i && sill !== undefined ? { sill } : {}, i === parts.length - 1 && head !== undefined ? { head } : {});
+    // this also builds the wall under and over it again
+    moveOpening(l.house, part, part.shift + by * sameWay(o, part));
+  });
+  const kept = keepOpenings() ? '' : NOT_KEPT;
+  redraw();
   renderSelected([message, kept].filter(Boolean).join(' '));
 }
 
@@ -101,14 +180,19 @@ function setPlace(o: Opening, k: 0 | 1, value: number) {
   if (Number.isNaN(value)) return renderSelected('Type a size in mm.');
   const from = o.sides[k].corner!;
   const wanted = k ? from - value : value - from;
-  const [min, max] = reach(house!, o);
+  const [min, max] = reachOf(o);
   const ends = [min, max].map((v) => Math.round(k ? from - v : from + v)).sort((a, b) => a - b);
   const message = wanted < min - 0.5 || wanted > max + 0.5 ? `Between ${mm(ends[0])} and ${mm(ends[1])} fits here: the wall ends or another opening is in the way.` : '';
   setOpening(o, { shift: wanted, assumed: o.assumed }, message);
 }
 
 function setKind(o: Opening, kind: OpeningKind) {
-  const top = house!.wallHeight;
+  const top = cur.house.wallHeight;
+  const parts = wholeOf(o);
+  if (parts.length > 1) {
+    const last = parts[parts.length - 1];
+    return setOpening(o, { kind, sill: kind === 'window' ? o.sill : 0, ...(kind === 'gap' ? { head: last.l.house.wallHeight } : {}) });
+  }
   const [sill, head] = { window: [WINDOW_SILL, WINDOW_HEAD], door: [0, DOOR_HEAD], doorway: [0, DOOR_HEAD], gap: [0, top] }[kind];
   // between a door and a doorway, or back again, the size stays
   const same = [o.kind, kind].every((k) => k === 'door' || k === 'doorway');
@@ -117,9 +201,15 @@ function setKind(o: Opening, kind: OpeningKind) {
 
 /** A new height keeps the head; a new sill or head moves the window and keeps its height. */
 function setSize(o: Opening, field: 'height' | 'sill' | 'head', value: number) {
-  const top = house!.wallHeight;
+  const top = cur.house.wallHeight;
   const now = o.head - o.sill;
   if (Number.isNaN(value)) return renderSelected('Type a size in mm.');
+  const parts = wholeOf(o);
+  if (parts.length > 1) {
+    const most = field === 'sill' ? top - LEAST_HEIGHT : parts[parts.length - 1].l.house.wallHeight;
+    const got = Math.min(most, Math.max(field === 'sill' ? 0 : LEAST_HEIGHT, value));
+    return setOpening(o, { [field]: got, assumed: false }, got === value ? '' : `${mm(value)} does not fit here, so ${mm(got)} is used.`);
+  }
   let [sill, head] = [o.sill, o.head];
   if (o.kind !== 'window') head = Math.min(top, Math.max(LEAST_HEIGHT, value));
   else if (field === 'height') {
@@ -148,29 +238,29 @@ function field(name: string, control: HTMLElement, unit = '') {
 
 // ---- changing the pitch of the roof by hand
 type DrawnFace = Pick<RoofFace, 'pitch' | 'from' | 'assumed'>;
-/** changed roof faces, as they were read from the drawing */
-const drawnFaces = new Map<RoofFace, DrawnFace>();
 /** a new pitch goes on every face of this roof at the same pitch, or on the one picked */
 let wholeRoof = true;
 
-const pitchesNow = () => [...noFace, ...[...drawnFaces].map(([f, was]) => toSave(f, was.pitch))];
+const pitchesNow = (l: Level) => [...l.noFace, ...[...l.drawnFaces].map(([f, was]) => toSave(f, was.pitch))];
 function keepPitches(): boolean {
   setChanged(true);
-  return savePitches(store, openFile, pitchesNow());
+  return levels.map((l) => savePitches(store, l.doc?.source ?? '', pitchesNow(l))).every(Boolean);
 }
 
-function changePitch(f: RoofFace, pitch: number) {
-  if (!drawnFaces.has(f)) drawnFaces.set(f, { pitch: f.pitch, from: f.from, assumed: f.assumed });
+function changePitch(l: Level, f: RoofFace, pitch: number) {
+  if (!l.drawnFaces.has(f)) l.drawnFaces.set(f, { pitch: f.pitch, from: f.from, assumed: f.assumed });
   Object.assign(f, { pitch, from: 'Changed by you', assumed: false });
 }
 
 /** Puts back the pitches changed the last time this file was open, and says so. */
-function lastPitches(h: House, again: SavedPitch[] | null = null): string[] {
-  noFace = [];
-  if (!h.roof?.joints) return [];
-  const found = matchPitches(h.roof.faces, again ?? loadPitches(store, openFile), !!again);
-  noFace = found.noFace;
-  for (const { face, pitch } of found.use) changePitch(face, pitch);
+function lastPitches(l: Level, again: SavedPitch[] | null = null): string[] {
+  const h = l.house;
+  l.noFace = [];
+  if (!h.roof?.joints || !l.doc) return [];
+  const found = matchPitches(h.roof.faces, again ?? loadPitches(store, l.doc.source), !!again);
+  const { noFace } = found;
+  l.noFace = noFace;
+  for (const { face, pitch } of found.use) changePitch(l, face, pitch);
   const count = (n: number) => `${n} roof ${n === 1 ? 'face' : 'faces'}`;
   const notes: string[] = [];
   if (found.use.length) {
@@ -186,17 +276,16 @@ function lastPitches(h: House, again: SavedPitch[] | null = null): string[] {
 
 /** The faces a change goes on. */
 function facesWith(f: RoofFace): RoofFace[] {
-  const { faces, part } = house!.roof!;
+  const { faces, part } = cur.house.roof!;
   return wholeRoof ? faces.filter((g, i) => g === f || (part[i] === part[faces.indexOf(f)] && Math.abs(g.pitch - f.pitch) < 0.05)) : [f];
 }
 
 /** Sets the heights of the roof again after a change, and draws it. */
 function roofChanged(message = '') {
-  const roof = house!.roof!;
-  const gap = settle(roof, house!.wallHeight);
-  house!.top = roofTop(roof);
-  view.rebuild(house);
-  renderFound();
+  const roof = cur.house.roof!;
+  const gap = settle(roof, cur.house.wallHeight);
+  cur.house.top = roofTop(roof);
+  redraw();
   renderSection();
   const kept = keepPitches() ? '' : NOT_KEPT;
   renderSelected([message, kept, gap > OFF ? `Some roof faces no longer meet along the line between them, by up to ${mm(gap)}.` : ''].filter(Boolean).join(' '));
@@ -205,7 +294,7 @@ function roofChanged(message = '') {
 function setPitch(f: RoofFace, value: number) {
   if (Number.isNaN(value)) return renderSelected('Type a pitch in degrees.');
   const pitch = Math.min(MAX_PITCH, Math.max(0, value));
-  for (const g of facesWith(f)) changePitch(g, pitch);
+  for (const g of facesWith(f)) changePitch(cur, g, pitch);
   roofChanged(pitch === value ? '' : `The pitch can be 0 to ${MAX_PITCH} degrees, so ${pitch} is used.`);
 }
 
@@ -221,7 +310,7 @@ function roofForm(f: RoofFace): HTMLElement[] {
     ['Area on the slope', `${slopeArea(f).toFixed(1)} m\u00b2`],
     ['Pitch read from', f.from],
   ]);
-  if (!house!.roof!.joints) return [...rows([['Pitch', `${f.pitch}\u00b0`]]), ...facts];
+  if (!cur.house.roof!.joints) return [...rows([['Pitch', `${f.pitch}\u00b0`]]), ...facts];
   const pitch = document.createElement('input');
   Object.assign(pitch, { id: 'roof-pitch', type: 'number', min: '0', max: String(MAX_PITCH), step: '0.5', value: String(f.pitch) });
   pitch.addEventListener('change', () => setTimeout(() => setPitch(f, pitch.valueAsNumber)));
@@ -241,7 +330,7 @@ function openingForm(o: Opening): HTMLElement[] {
   kind.addEventListener('change', () => setKind(o, kind.value as OpeningKind));
   const number = (name: string, key: 'height' | 'sill' | 'head', value: number) => {
     const box = document.createElement('input');
-    Object.assign(box, { id: `opening-${key}`, type: 'number', min: '0', max: String(house!.wallHeight), step: '10', value: String(Math.round(value)) });
+    Object.assign(box, { id: `opening-${key}`, type: 'number', min: '0', max: String(cur.house.wallHeight), step: '10', value: String(Math.round(value)) });
     // after the Tab key has moved on to the next box, as this makes the boxes again
     box.addEventListener('change', () => setTimeout(() => setSize(o, key, box.valueAsNumber)));
     return field(name, box, 'mm');
@@ -254,6 +343,19 @@ function openingForm(o: Opening): HTMLElement[] {
     box.addEventListener('change', () => setTimeout(() => setPlace(o, k, box.valueAsNumber)));
     return field(name, box, 'mm');
   };
+  const parts = wholeOf(o);
+  if (parts.length > 1) {
+    const top = parts[parts.length - 1];
+    const total = joined!.house.openings!.find((x) => x.id === selected)!;
+    return [
+      ...field('Type', kind),
+      ...rows([['Storeys', parts.map((x) => x.l.name).join(', ')], ['Width, from wall lines', mm(o.width)]]),
+      ...place(corner, 'From nearest corner'), ...place(corner ? 0 : 1, 'From the other corner'),
+      ...(o.kind === 'window' ? number(`Sill above ${cur.name} floor`, 'sill', o.sill) : []),
+      ...(o.kind === 'gap' ? [] : number(`Head above ${top.l.name} floor${top.o.assumed ? ' (assumed)' : ''}`, 'head', top.o.head)),
+      ...rows([['Height in all', mm(total.head - total.sill)], ['Read from', o.from]]),
+    ];
+  }
   return [
     ...field('Type', kind),
     ...rows([['Width, from wall lines', mm(o.width)]]),
@@ -270,7 +372,7 @@ function slabForm(s: Slab): HTMLElement[] {
   const top = step?.startsWith('house') ? s.floor : s.level;
   /** a box, or only the number for the made-up house, which has no drawing to read again */
   const box = (label: string, id: string, now: string, unit: string, set: Partial<HTMLInputElement>, change: (v: number | undefined) => void) => {
-    if (!doc?.read) return rows([[label, now ? `${now} ${unit}` : '-']]);
+    if (!cur.doc?.read) return rows([[label, now ? `${now} ${unit}` : '-']]);
     const input = document.createElement('input');
     Object.assign(input, { id, type: 'number', value: now, ...set });
     // emptied, it goes back to the drawing
@@ -284,7 +386,7 @@ function slabForm(s: Slab): HTMLElement[] {
   made.addEventListener('change', () => setTimeout(() => changeSlab('timber', s.place, made.value === 'timber' || undefined)));
   return [
     ...rows([['Type', s.kind === 'house' ? 'House slab' : 'Outdoor slab'], ['Area', m2(slabArea([s]))]]),
-    ...(doc?.read ? field('Material', made) : []),
+    ...(cur.doc?.read ? field('Material', made) : []),
     ...box(`Thickness${s.thicknessAssumed ? ' (assumed)' : ''}`, 'slab-thickness', String(s.thickness), 'mm', { min: '50', max: '1000', step: '10' }, (v) => changeSlab('thick', s.place, v)),
     ...(step ? box(`Top, below ${name}`, 'slab-top', String(-top || 0), 'mm', { min: String(-limit), max: String(limit), step: '5' }, (v) => changeSlab('steps', step, v)) : rows([['Top', 'At the floor']])),
     // the level and the top go together, so one is changed with the other
@@ -303,14 +405,14 @@ function changeSlab<K extends 'thick' | 'steps' | 'rls' | 'timber'>(key: K, plac
     const { [place]: _, ...others }: Record<string, unknown> = given[key] ?? {};
     Object.assign(given, { [key]: v === undefined ? others : { ...others, [place]: v } });
   };
-  const next = structuredClone(checks.given);
+  const next = structuredClone(cur.checks.given);
   put(next);
-  if (!readAgain(next)) return;
+  if (!readAgain(levels.map((l) => (l === cur ? next : l.checks.given)))) return;
   // answers not saved yet stay as they are
-  put(draft.given);
+  put(cur.draft.given);
   setChanged(true);
   renderNotes();
-  if (!saveChecks(store, openFile, checks)) notice('The change is used but not kept', NOT_KEPT, 'problem');
+  if (!keepChecks()) notice('The change is used but not kept', NOT_KEPT, 'problem');
 }
 
 function renderSelected(message = '') {
@@ -322,13 +424,17 @@ function renderSelected(message = '') {
 
 function drawSelected(message: string) {
   const title = document.createElement('h2');
-  const wall = house?.walls.find((w) => w.id === selected);
-  const opening = house?.openings?.find((o) => o.id === selected);
-  const face = house?.roof?.faces.find((f) => f.id === selected);
+  // the part itself, on the storey it was read for; what is shown is a copy in its place
+  const own = selected && house ? partOf(selected) : null;
+  if (own) cur = own.level;
+  const h = own && cur.house;
+  const wall = h?.walls.find((w) => w.id === own!.id);
+  const opening = h?.openings?.find((o) => o.id === own!.id);
+  const face = h?.roof?.faces.find((f) => f.id === own!.id);
   const parapet = house && parapets(house).find((p) => p.id === selected);
-  const slab = house?.slabs.find((s) => s.id === selected);
-  const was = opening && drawn.get(opening);
-  const called = was && was.kind !== opening.kind ? `${opening.id}, now ${opening.kind === 'gap' ? 'an open gap' : `a ${opening.kind}`}` : selected;
+  const slab = h?.slabs.find((s) => s.id === own!.id);
+  const was = opening && cur.drawn.get(opening);
+  const called = was && was.kind !== opening.kind ? `${selected}, now ${opening.kind === 'gap' ? 'an open gap' : `a ${opening.kind}`}` : selected;
   title.textContent = selected ? `Selected: ${called}` : 'Selected';
   const body = document.createElement(selected ? 'dl' : 'p');
   const layersOf = (w: Wall) => w.layers.map((l) => `${capital(l.material)} ${Math.round(l.thickness)}`).join(', ');
@@ -364,9 +470,10 @@ function drawSelected(message: string) {
   if (opening && far !== null) {
     const { u, shift } = opening;
     const [x, y] = opening.sides[corner].face;
-    const at = (by: number): [number, number] => [x + u[0] * by, y + u[1] * by];
-    view.measure([at(shift), at(shift + (corner ? far : -far))], house!.walls.find((w) => w.id === opening.wall)?.floor);
-  } else if (face?.pitch) view.fall(face, house!.roof!.thickness);
+    const start = startOf(levels);
+    const at = (by: number): [number, number] => [x + u[0] * by + cur.by[0] - start[0], y + u[1] * by + cur.by[1] - start[1]];
+    view.measure([at(shift), at(shift + (corner ? far : -far))], cur.floor + (h!.walls.find((w) => w.id === opening.wall)?.floor ?? 0));
+  } else if (face?.pitch) view.fall(house!.roof!.faces.find((f) => f.id === selected)!, house!.roof!.thickness);
   else view.measure(null);
   if (!opening && !face) return;
   if (message) {
@@ -375,24 +482,29 @@ function drawSelected(message: string) {
     p.textContent = message;
     $('selected').append(p);
   }
-  const before = opening && drawn.get(opening);
-  const changed = face ? facesWith(face).filter((f) => drawnFaces.has(f)) : [];
+  const before = opening && cur.drawn.get(opening);
+  const changed = face ? facesWith(face).filter((f) => cur.drawnFaces.has(f)) : [];
   if (!before && !changed.length) return;
   const undo = document.createElement('button');
   undo.className = 'open';
   undo.textContent = 'Back to the drawing';
   undo.addEventListener('click', () => {
     for (const f of changed) {
-      Object.assign(f, drawnFaces.get(f));
-      drawnFaces.delete(f);
+      Object.assign(f, cur.drawnFaces.get(f));
+      cur.drawnFaces.delete(f);
     }
     if (!opening || !before) return roofChanged();
-    setOpening(opening, before);
-    const back = Math.abs(opening.shift - before.shift) < 0.5;
-    if (back) {
-      drawn.delete(opening);
-      keepOpenings();
+    const parts = wholeOf(opening);
+    if (parts.length < 2) setOpening(opening, before);
+    else for (const { l, o } of parts) {
+      const { shift, ...rest } = l.drawn.get(o) ?? asDrawn(o);
+      Object.assign(o, rest);
+      moveOpening(l.house, o, shift);
     }
+    const back = Math.abs(opening.shift - before.shift) < 0.5;
+    if (back) for (const { l, o } of parts) l.drawn.delete(o);
+    keepOpenings();
+    if (parts.length > 1) redraw();
     corner = nearestCorner(opening);
     drawSelected(back ? '' : 'Another opening is in its old place. Move that one first.');
   });
@@ -426,12 +538,22 @@ const slabArea = (list: Slab[]) => list.reduce((sum, { outline: p }) => sum + Ma
 
 function renderFound() {
   const h = house;
+  $('storey-tools').hidden = levels.length < 2 || !h;
+  $('line-up').replaceChildren(...levels.slice(1).map((l, i) => {
+    const b = document.createElement('button');
+    b.className = 'open';
+    b.textContent = `Line up ${l.name} with ${levels[i].name}`;
+    b.addEventListener('click', () => lineUpByHand(i + 1));
+    return b;
+  }));
   const closed = h ? parapets(h).length : 0;
   $('found').replaceChildren(...rows([
     ['Walls', h ? String(h.walls.filter((w) => w.leaves.length).length) : '-'],
     ...(h?.openings ? ([['Windows', 'window'], ['Doors', 'door'], ['Doorways', 'doorway'], ['Open gaps', 'gap']] as const).map(([name, kind]): [string, string] => [name, String(h.openings!.filter((o) => o.kind === kind).length)]) : []),
     ...(closed ? [['Parapet walls', String(closed)] as [string, string]] : []),
-    ['Wall height', h ? mm(h.wallHeight) + (h.heightAssumed ? ' (assumed)' : '') : '-'],
+    ...(levels.length > 1 && h ? levels.flatMap((l): [string, string][] => [
+      [`${l.name} floor level`, l.floor > 0 ? `+${mm(l.floor)}` : mm(l.floor)], [`${l.name} wall height`, mm(l.house.wallHeight) + (l.house.heightAssumed ? ' (assumed)' : '')],
+    ]) : [['Wall height', h ? mm(h.wallHeight) + (h.heightAssumed ? ' (assumed)' : '') : '-']] as [string, string][]),
     ['Overall size', h ? `${Math.round(h.length).toLocaleString('en-AU')} x ${mm(h.width)}` : '-'],
     ...(h?.roof ? [['Roof faces', String(h.roof.faces.length)], ['Roof pitch', pitches(h.roof.faces)], ['Top of roof', mm(h.top)]] as [string, string][] : []),
     ...([['House slab', 'house'], ['Outdoor slab', 'outdoor']] as const).flatMap(([name, kind]): [string, string][] => {
@@ -442,80 +564,123 @@ function renderFound() {
 }
 
 // ---- warning notes: what the app had to guess or could not read, for the user to answer
-/** what was put back from the last time this file was open */
-let last: string[] = [];
-let checks: Checks = goodChecks(null);
 const UNITS: [string, number][] = [['Millimetres', 1], ['Centimetres', 10], ['Metres', 1000], ['Inches', 25.4], ['Feet', 304.8]];
 
-/** Reads the drawing again with what the user has filled in, and puts the changes made by hand back on. */
-function readAgain(given: Given): boolean {
-  if (!doc?.read) return false;
-  const h = readWalls(doc.read.drawing, doc.read.choice, given);
-  if (!h) return false;
-  const [openings, faces] = [openingsNow(), pitchesNow()];
-  house = h;
-  checks.given = given;
-  drawn.clear();
-  drawnFaces.clear();
-  last = [...lastOpenings(h, openings), ...lastPitches(h, faces)];
+/** Reads one of the drawings. Only the lowest storey is on the ground, with a rebate in its slab. */
+function read(doc: Doc, given: Given, lowest: boolean): House | null {
+  const { drawing, choice } = doc.read!;
+  const h = readWalls(drawing, choice, lowest ? given : { ...given, rebateDepth: 0 });
+  if (h && !lowest) h.notes = h.notes.filter((n) => n.ask?.key !== 'rebateDepth');
+  return h;
+}
+
+/** Puts the storeys over each other. The parts of openings through two storeys are set here, before any change by hand. */
+function stackLevels() {
+  ({ tall, notes: jointNotes } = stack(levels, joint.checks.given));
+}
+
+/** Reads the drawings again with what the user has filled in, and puts the changes made by hand back on. */
+function readAgain(givens: Given[], together = joint.checks.given): boolean {
+  if (!levels.every((l) => l.doc?.read)) return false;
+  const houses = levels.map((l, i) => read(l.doc!, givens[i], !i));
+  if (!houses.every((h) => h !== null)) return false;
+  const kept = levels.map((l) => ({ openings: openingsNow(l), pitches: pitchesNow(l) }));
+  levels.forEach((l, i) => {
+    l.house = houses[i];
+    l.checks.given = givens[i];
+    l.drawn.clear();
+    l.drawnFaces.clear();
+  });
+  joint.checks.given = together;
+  stackLevels();
+  levels.forEach((l, i) => (l.last = [...lastOpenings(l, kept[i].openings), ...lastPitches(l, kept[i].pitches)]));
+  inLine();
   keepOpenings();
   keepPitches();
+  redraw();
+  const h = house!;
   if (![...h.walls.filter((w) => w.leaves.length), ...(h.openings ?? []), ...(h.roof?.faces ?? []), ...parapets(h), ...h.slabs].some((x) => x.id === selected)) selected = null;
   view.select(selected);
-  view.rebuild(h);
-  renderFound();
+  showStorey();
   renderSection();
   renderSelected();
   return true;
 }
 
-/** the answers on screen; they are used once saved */
-let draft: Checks = goodChecks(null);
+/** the name the notes about all storeys together are kept under */
+const jointName = () => levels.map((l) => l.doc?.source).join(' + ');
+const keepChecks = () => [...levels.map((l) => saveChecks(store, l.doc?.source ?? '', l.checks)), ...(levels.length > 1 ? [saveChecks(store, jointName(), joint.checks)] : [])].every(Boolean);
+
+/** the storey a part of the whole house was read for, and its name there; the lowest one for an opening through two */
+function partOf(id: string): { level: Level; id: string } {
+  const chain = joined?.tall.get(id);
+  if (chain) return { level: levels[chain[0].storey], id: chain[0].opening.id };
+  const level = levels[joined?.on.get(id)?.[0] ?? 0];
+  return { level, id: levels.length > 1 ? id.replace(` (${level.name})`, '') : id };
+}
+
+/** answers on screen that are not saved yet */
 let unsaved = false;
 /** the note whose parts are lit up */
 let lit: string | null = null;
 
+/** A note with the answers it belongs to, and the storey it is about. */
+type Told = Note & { of: Answers; tag: string };
+/** All notes: about the storeys together first, then those of each drawing. */
+function allNotes(): Told[] {
+  if (!house) return [];
+  if (levels.length < 2) return levels.flatMap((l) => l.house.notes.map((n) => ({ ...n, of: l, tag: '' })));
+  const whole = new Map<string, string>([...(joined?.tall ?? [])].flatMap(([id, chain]) => chain.map((t) => [`${t.opening.id} (${levels[t.storey].name})`, id] as const)));
+  const shown = (ids: string[] = []) => [...new Set(ids.map((id) => whole.get(id) ?? id))];
+  return [
+    ...jointNotes.map((n) => ({ ...n, on: shown(n.on), of: joint, tag: '' })),
+    ...levels.flatMap((l) => l.house.notes.map((n) => ({ ...n, on: shown(n.on?.map((id) => `${id} (${l.name})`)), of: l, tag: l.name }))),
+  ];
+}
+const lastNotes = () => levels.flatMap((l) => l.last.map((text) => (levels.length > 1 ? `${l.name}: ${text}` : text)));
+const litKey = (n: Told) => `${n.tag} ${noteKey(n)}`;
+
 const noteKey = ({ text, ask }: Note) => (!ask ? text : 'place' in ask ? `${ask.key} ${ask.place}` : ask.key);
 
 /** the ones answered with a yes or no that changes the model */
-type YesNo = Extract<Ask, { key: 'pieces' | 'doors' | 'widths' | 'frames' }>;
+type YesNo = Extract<Ask, { key: 'pieces' | 'doors' | 'widths' | 'frames' | 'tall' }>;
 type Value = Exclude<Ask, YesNo>;
-const isYesNo = (ask: Ask): ask is YesNo => ask.key === 'pieces' || ask.key === 'doors' || ask.key === 'widths' || ask.key === 'frames';
+const isYesNo = (ask: Ask): ask is YesNo => ['pieces', 'doors', 'widths', 'frames', 'tall'].includes(ask.key);
 
-const valueOf = (ask: Value) => (ask.key === 'steps' ? draft.given.steps?.[ask.place] : draft.given[ask.key]);
-function setValue(ask: Value, v: number | undefined) {
-  if (ask.key !== 'steps') {
+const valueOf = (ask: Value, { draft }: Answers) => ('place' in ask ? draft.given[ask.key]?.[ask.place] : draft.given[ask.key]);
+function setValue(ask: Value, { draft }: Answers, v: number | undefined) {
+  if (!('place' in ask)) {
     if (v === undefined) delete draft.given[ask.key];
     else draft.given[ask.key] = v;
     return;
   }
-  const { [ask.place]: _, ...others } = draft.given.steps ?? {};
-  draft.given.steps = v === undefined ? others : { ...others, [ask.place]: v };
+  const { [ask.place]: _, ...others } = draft.given[ask.key] ?? {};
+  draft.given[ask.key] = v === undefined ? others : { ...others, [ask.place]: v };
 }
 
 /** these can be filled in without a No first */
 const isOpenBox = (ask: Value) => ask.key === 'slabThickness' || ask.key === 'rebateDepth';
 
 /** null until the user has answered */
-function answerTo(note: Note): boolean | null {
-  const { ask } = note;
+function answerTo(note: Told): boolean | null {
+  const { ask, of: { draft } } = note;
   if (ask && isYesNo(ask)) return draft.given[ask.key]?.[ask.place] ?? null;
-  if (ask && valueOf(ask) !== undefined) return false;
+  if (ask && valueOf(ask, note.of) !== undefined) return false;
   return draft.answers[noteKey(note)] ?? null;
 }
 
 /** Nothing is left to do: it is right, or the right number or answer is given. */
-const settled = (note: Note) => answerTo(note) === true || (answerTo(note) === false && !!note.ask && (isYesNo(note.ask) || valueOf(note.ask) !== undefined));
+const settled = (note: Told) => answerTo(note) === true || (answerTo(note) === false && !!note.ask && (isYesNo(note.ask) || valueOf(note.ask, note.of) !== undefined));
 
-function answer(note: Note, value: boolean | null) {
-  const { ask } = note;
+function answer(note: Told, value: boolean | null) {
+  const { ask, of: { draft } } = note;
   if (ask && isYesNo(ask)) {
     const places = { ...draft.given[ask.key] };
     if (value === null) delete places[ask.place];
     else places[ask.place] = value;
     draft.given[ask.key] = places;
   } else {
-    if (ask) setValue(ask, undefined);
+    if (ask) setValue(ask, note.of, undefined);
     if (value === null) delete draft.answers[noteKey(note)];
     else draft.answers[noteKey(note)] = value;
   }
@@ -528,14 +693,20 @@ function answer(note: Note, value: boolean | null) {
 }
 
 /** Lights up what a note is about, in the model and on the plan. */
-function light(note: Note | null) {
-  const key = note && noteKey(note);
+function light(note: Told | null) {
+  const key = note && litKey(note);
   if (key === lit) return;
   lit = key;
   if (note && selected) {
     selected = null;
     view.select(null);
     renderSelected();
+  }
+  // a storey that is not shown is shown now
+  const on = new Set((note?.on ?? []).flatMap((id) => joined?.on.get(id) ?? []));
+  if (on.size && storey[tab] !== null && !on.has(storey[tab]!)) {
+    storey[tab] = [...on][0];
+    showStorey();
   }
   view.light(note?.on ?? []);
   renderAnswers();
@@ -545,20 +716,20 @@ function light(note: Note | null) {
 function saveNotes(): boolean {
   if (!unsaved) return true;
   // a new thickness for all slabs is also for those changed one by one
-  if (draft.given.slabThickness !== checks.given.slabThickness) delete draft.given.thick;
-  const next = goodChecks(draft);
-  const rebuild = JSON.stringify(next.given) !== JSON.stringify(goodChecks(checks).given);
-  if (rebuild && !readAgain(next.given)) {
+  for (const { draft, checks } of levels) if (draft.given.slabThickness !== checks.given.slabThickness) delete draft.given.thick;
+  const all: Answers[] = [...levels, joint];
+  const next = all.map((a) => goodChecks(a.draft));
+  const rebuild = all.some((a, i) => JSON.stringify(next[i].given) !== JSON.stringify(goodChecks(a.checks).given));
+  if (rebuild && !readAgain(levels.map((_, i) => next[i].given), next[levels.length].given)) {
     notice('That does not work for this drawing', 'No walls can be read with these answers, so nothing is changed.', 'problem');
     return false;
   }
-  checks = next;
-  draft = structuredClone(next);
+  all.forEach((a, i) => Object.assign(a, { checks: next[i], draft: structuredClone(next[i]) }));
   unsaved = false;
   light(null);
   setChanged(true);
   renderNotes();
-  if (saveChecks(store, openFile, checks)) notice('Warning notes saved', rebuild ? 'The 3D model and the floor plan are updated.' : 'Nothing in the model had to change.');
+  if (keepChecks()) notice('Warning notes saved', rebuild ? 'The 3D model and the floor plan are updated.' : 'Nothing in the model had to change.');
   else notice('The answers are used but not kept', NOT_KEPT, 'problem');
   return true;
 }
@@ -572,19 +743,19 @@ function tickBox(id: string, name: string, on: boolean, change: (on: boolean) =>
 }
 
 /** The box for the right number, or the list of units, shown after No. */
-function valueBox(id: string, note: Note, ask: Value): HTMLElement {
+function valueBox(id: string, note: Told, ask: Value): HTMLElement {
   const label = document.createElement('label');
   const { key } = ask;
   const take = (v: number | undefined) => {
     // the number the app assumes is a Yes; emptied, it is still a No
     const same = isOpenBox(ask) && v === ask.value;
-    setValue(ask, same ? undefined : v);
-    draft.answers[noteKey(note)] = same;
+    setValue(ask, note.of, same ? undefined : v);
+    note.of.draft.answers[noteKey(note)] = same;
     for (const [end, on] of [['yes', same], ['no', !same]] as const) $<HTMLInputElement>(id.replace(/value$/, end)).checked = on;
     unsaved = true;
     renderAnswers();
   };
-  const now = valueOf(ask);
+  const now = valueOf(ask, note.of);
   if (ask.key === 'unit') {
     const pick = document.createElement('select');
     pick.id = id;
@@ -603,7 +774,7 @@ function valueBox(id: string, note: Note, ask: Value): HTMLElement {
   return label;
 }
 
-function noteRow(note: Note, i: number): HTMLElement {
+function noteRow(note: Told, i: number): HTMLElement {
   const { text, ask, fix, on = [] } = note;
   const now = answerTo(note);
   const li = document.createElement('li');
@@ -613,7 +784,7 @@ function noteRow(note: Note, i: number): HTMLElement {
   row.setAttribute('aria-label', text);
   row.append(tickBox(`note-${i}-yes`, 'Yes', now === true, (yes) => answer(note, yes ? true : null)), tickBox(`note-${i}-no`, 'No', now === false, (no) => answer(note, no ? false : null)));
   if (ask && !isYesNo(ask) && (now === false || isOpenBox(ask))) row.append(valueBox(`note-${i}-value`, note, ask));
-  li.append(text, row);
+  li.append(note.tag ? `${note.tag}: ${text}` : text, row);
   const isDoor = ask?.key === 'doors' && now === true;
   if ((now === false && !ask) || isDoor) {
     const p = document.createElement('p');
@@ -645,23 +816,24 @@ function noteRow(note: Note, i: number): HTMLElement {
 }
 
 function renderNotes() {
-  const none = !house?.notes.length && !last.length;
+  const [told, last] = [allNotes(), lastNotes()];
+  const none = !told.length && !last.length;
   $('warnings-open').hidden = none;
   if (none) showNotes(false);
   $('notes').replaceChildren(...last.map((text) => {
     const li = document.createElement('li');
     li.textContent = text;
     return li;
-  }), ...(house?.notes ?? []).map(noteRow));
+  }), ...told.map(noteRow));
   renderAnswers();
 }
 
 /** The colours, the count and the Save button. */
 function renderAnswers() {
-  const notes = house?.notes ?? [];
-  const rows = [...$('notes').children].slice(last.length);
+  const notes = allNotes();
+  const rows = [...$('notes').children].slice(lastNotes().length);
   notes.forEach((n, i) => {
-    if (rows[i]) rows[i].className = [settled(n) ? 'yes' : answerTo(n) === false ? 'no' : '', noteKey(n) === lit ? 'lit' : ''].join(' ').trim();
+    if (rows[i]) rows[i].className = [settled(n) ? 'yes' : answerTo(n) === false ? 'no' : '', litKey(n) === lit ? 'lit' : ''].join(' ').trim();
   });
   const left = notes.filter((n) => !settled(n)).length;
   $('warning-count').textContent = left ? `${left} to check` : 'All checked';
@@ -689,31 +861,32 @@ $('warnings').addEventListener('keydown', (e) => {
   closeNotes();
 });
 
-/** Show a house, or the start screen with a message. */
-function show(h: House | null, name: string, source: string, title = '', text = '') {
-  house = h;
+/** Shows the house made of the levels, or the start screen with a message when there are none. */
+function show(name: string, source: string, title = '', text = '') {
+  joined = levels.length ? joinStoreys(levels, tall) : null;
+  house = joined?.house ?? null;
+  if (levels.length) cur = levels[0];
   selected = null;
-  drawn.clear();
-  drawnFaces.clear();
   wholeRoof = true;
   distances = {};
   asking = null;
-  openFile = doc?.source ?? source;
-  last = h ? [...lastOpenings(h), ...lastPitches(h)] : [];
   setName(name);
-  view.setHouse(h);
+  view.setHouse(house, joined?.on);
+  stopPlacing();
+  storey = { '3d': null, plan: levels.length > 1 ? Math.max(0, levels.findIndex((l) => l.floor === 0)) : null };
+  showStorey();
   shown = source;
   setChanged(false);
   notice('');
-  for (const id of ['save', 'save-as']) $<HTMLButtonElement>(id).disabled = !h || !doc;
-  all<HTMLButtonElement>('[id^=export-]').forEach((b) => (b.disabled = !h));
-  $('empty').hidden = !!h;
+  for (const id of ['save', 'save-as']) $<HTMLButtonElement>(id).disabled = !hasDrawing();
+  all<HTMLButtonElement>('[id^=export-]').forEach((b) => (b.disabled = !house));
+  $('empty').hidden = !!house;
   $('empty-title').textContent = title;
   $('empty-text').textContent = text;
   $('layer-form').hidden = true;
   renderFound();
   showNotes(false);
-  draft = structuredClone(checks);
+  for (const a of [...levels, joint]) a.draft = structuredClone(a.checks);
   unsaved = false;
   lit = null;
   renderNotes();
@@ -721,12 +894,86 @@ function show(h: House | null, name: string, source: string, title = '', text = 
   renderSection();
 }
 
+// ---- storeys: which one is shown, and lining them up by hand
+/** the storey shown in the model and on the plan; null for all */
+let storey: Record<Tab, number | null> = { '3d': null, plan: null };
+function showStorey() {
+  const pick = $<HTMLSelectElement>('storey');
+  const many = levels.length > 1;
+  $('storey-label').hidden = !many;
+  if (many) {
+    // a plan is of one storey
+    pick.replaceChildren(...(tab === '3d' ? [new Option('All', '')] : []), ...levels.map((l, i) => new Option(l.name, String(i))).reverse());
+    pick.value = storey[tab] === null ? '' : String(storey[tab]);
+  }
+  view.showStoreys(many && storey[tab] !== null ? [storey[tab]!] : null);
+}
+$('storey').addEventListener('change', () => {
+  const { value } = $<HTMLSelectElement>('storey');
+  storey[tab] = value ? Number(value) : null;
+  stopPlacing();
+  showStorey();
+});
+
+let placing = false;
+function stopPlacing() {
+  if (!placing) return;
+  placing = false;
+  view.takePlace(null);
+  notice('');
+  showStorey();
+}
+/** Takes a corner of the upper storey and the same corner on the lower one, and puts the first over the second. */
+function lineUpByHand(high: number) {
+  const [a, b] = [levels[high - 1], levels[high]];
+  $('project').hidePopover();
+  if (!saveNotes()) return;
+  view.onSelect(null);
+  if (tab !== 'plan') setTab('plan');
+  placing = true;
+  const start = startOf(levels);
+  let first: P2 | null = null;
+  const ask = (more = '') => {
+    view.showStoreys([first ? high - 1 : high]);
+    notice(`Line up ${b.name} with ${a.name}`, `${more}${first ? `Now click the same corner on ${a.name}.` : `Click a corner of the house on ${b.name}.`} Esc stops.`, 'busy');
+  };
+  ask();
+  view.takePlace((p) => {
+    const at = cornerNear(first ? a : b, start, p, 800);
+    if (!at) return ask('There is no corner there. ');
+    if (!first) {
+      first = at;
+      return ask();
+    }
+    const by = [0, 1].map((k) => Math.round(b.by[k] - a.by[k] + at[k] - first![k]));
+    const pair = `${a.name}-${b.name}`;
+    const given: Given = { ...joint.checks.given, moves: { ...joint.checks.given.moves, [`${pair} x`]: by[0], [`${pair} y`]: by[1] } };
+    storey.plan = high;
+    stopPlacing();
+    if (!readAgain(levels.map((l) => l.checks.given), given)) return;
+    joint.draft = structuredClone(joint.checks);
+    setChanged(true);
+    keepChecks();
+    renderNotes();
+    notice(`${b.name} is lined up with ${a.name}`, 'Check it in the 3D model.');
+  });
+}
+addEventListener('keydown', (e) => { if (e.key === 'Escape') stopPlacing(); });
+
+$('change-storeys').addEventListener('click', () => {
+  $('project').hidePopover();
+  if (!saveNotes()) return;
+  askAbout(levels.map((l) => ({ ...l.doc!, drawing: l.drawing!, storey: l.name })), nameBox.value, shown, 'Pick the storey each drawing is of.', true);
+});
+
 // ---- section
 const section: Section = { plane: 'horizontal', distance: 1200, swap: false };
 /** The distance last used on each plane; upright cuts start in the middle of the house. */
 let distances: Partial<Record<SectionPlane, number>> = {};
 const SECTION_LABEL: Record<SectionPlane, string> = { horizontal: 'Height above floor', front: 'Distance from front', left: 'Distance from left side' };
 
+/** the lowest floor, for a level cut through a basement */
+const lowest = () => Math.min(0, ...levels.map((l) => l.floor));
 /** The largest distance (mm) a cut can be at. */
 const furthest = (h: House, plane: SectionPlane) => ({ horizontal: Math.floor(h.top), front: Math.floor(h.width), left: Math.floor(h.length) })[plane];
 
@@ -738,10 +985,12 @@ function renderSection() {
   if (!house) return view.setSection(null);
   const most = furthest(house, section.plane);
   const start = section.plane === 'horizontal' ? 1200 : most / 2;
-  section.distance = Math.min(most, Math.max(0, distances[section.plane] ?? start));
+  const least = section.plane === 'horizontal' ? lowest() : 0;
+  section.distance = Math.min(most, Math.max(least, distances[section.plane] ?? start));
   const box = $<HTMLInputElement>('section-distance');
   box.max = String(most);
-  box.title = `0 to ${most}`;
+  box.min = String(least);
+  box.title = `${least} to ${most}`;
   if (document.activeElement !== box) box.value = String(section.distance);
   $('section-label').textContent = SECTION_LABEL[section.plane];
   $('section-swap').setAttribute('aria-pressed', String(section.swap));
@@ -757,13 +1006,14 @@ function setTab(next: Tab) {
     c.disabled = tab !== '3d';
     c.parentElement!.title = c.disabled ? 'For the 3D model only' : '';
   });
+  stopPlacing();
   view.setTab(tab);
+  showStorey();
   renderSection();
 }
 
 // ---- files
-/** the drawing the house was read from, as it goes into a project; null for the sample house */
-let doc: { text: string; source: string; layer: string | null; read?: { drawing: Drawing; choice: LayerChoice } } | null = null;
+const hasDrawing = () => levels.length > 0 && levels.every((l) => l.doc);
 /** the project file that is open; its handle is null when the browser cannot write to it */
 let project: { handle: FileHandle | null } | null = null;
 /** the file name shown at the top */
@@ -817,12 +1067,20 @@ async function fileJob(name: string, job: () => Promise<void>) {
 const file = $<HTMLInputElement>('file');
 const open = () => fileJob('Open', async () => {
   if (!canPick()) return file.click();
-  const handle = await pickOpen('Drawing or project', '.dxf', '.dwg', ...PROJECT_ENDINGS);
-  if (handle) await openPicked(await handle.getFile(), handle);
+  const handles = await pickOpen('Drawings or a project', '.dxf', '.dwg', ...PROJECT_ENDINGS);
+  if (handles.length) await openPicked(await Promise.all(handles.map((h) => h.getFile())), handles[0]);
 });
 
+/** Each storey in its place, for the files that are exported. */
+function storeysPlaced() {
+  if (levels.length < 2) return [{ name: null, house: house!, floor: 0, plan: 'Floor plan' }];
+  const start = startOf(levels);
+  return levels.map((l) => ({ name: l.name, house: placed(l, 0, start, ''), floor: l.floor, plan: `${STOREYS[rank(l.name)].full} plan` }));
+}
+const sources = () => levels.map((l) => l.doc?.source ?? shown).join(', ');
+
 const save = (as: boolean) => fileJob('Save', async () => {
-  if (!house || !doc) return;
+  if (!house || !hasDrawing()) return;
   await finishTyping();
   if (!saveNotes()) return;
   const wanted = fileName(nameBox.value, PROJECT_FILE);
@@ -833,12 +1091,15 @@ const save = (as: boolean) => fileJob('Save', async () => {
   }
   let grey: object | null = null;
   try {
-    grey = toResid(house, doc.source).model;
+    grey = toResid(storeysPlaced(), sources()).model;
   } catch (e) {
     // our own part is still worth saving
     console.error(e);
   }
-  const text = writeProject({ name: nameBox.value, source: doc.source, drawing: doc.text, layer: doc.layer, openings: openingsNow(), pitches: pitchesNow(), checks }, grey);
+  const text = writeProject({
+    name: nameBox.value, joint: joint.checks,
+    drawings: levels.map((l) => ({ storey: l.name, source: l.doc!.source, drawing: l.doc!.text, layer: l.doc!.layer, openings: openingsNow(l), pitches: pitchesNow(l), checks: l.checks })),
+  }, grey);
   if (handle) await write(handle, text);
   else download(wanted, text);
   project = { handle };
@@ -867,7 +1128,7 @@ async function exportFile(about: string, ending: string, make: () => Promise<Blo
 const exportDwg = () => fileJob('Export', async () => {
   if (!house) return;
   await finishTyping();
-  const dxf = toDxf(planLines(house));
+  const dxf = toDxf(plansBeside(storeysPlaced().map((s) => s.house)));
   const server = await fetch('/api/dwg').then((r) => r.json()).catch(() => null);
   if (!server?.dwg) {
     return exportFile('DXF', '.dxf', async () => dxf, '. AutoCAD 2018 or later was not found on this computer, so this is a DXF. Open it in AutoCAD and save it as DWG.');
@@ -884,7 +1145,7 @@ const exportDwg = () => fileJob('Export', async () => {
 const exportPdf = () => fileJob('Export', async () => {
   if (!house) return;
   await finishTyping();
-  await exportFile('PDF', '.pdf', async () => planPdf(house!, nameBox.value));
+  await exportFile('PDF', '.pdf', async () => planPdf(storeysPlaced(), nameBox.value));
 });
 
 /** One web page with the model in it. It opens in any browser, also with no internet. */
@@ -900,7 +1161,7 @@ const export3d = () => fileJob('Export', async () => {
 const exportResid = () => fileJob('Export', async () => {
   if (!house) return;
   await finishTyping();
-  const { model, fit } = toResid(house, shown);
+  const { model, fit } = toResid(storeysPlaced(), sources());
   const roof = !fit ? '. There is no roof in it.' : fit.most <= CLOSE && fit.bare < 0.005 ? '. The roof matches.'
     : `. The roof is up to ${mm(fit.most)} off; ${Math.floor(fit.share * 100)}% of it is within ${CLOSE} mm.${fit.bare >= 0.005 ? ` ${Math.ceil(fit.bare * 100)}% of it is left out.` : ''}`;
   await exportFile('HCT-ResiD', '.model.json', async () => JSON.stringify(model), roof);
@@ -926,78 +1187,163 @@ addEventListener('beforeunload', (e) => {
   if ((project && changed) || unsaved) e.preventDefault();
 });
 
-/** The drawing waiting for the user to say which layer is the walls. */
-let asking: { drawing: Drawing; name: string; source: string } | null = null;
+/** A drawing on its way in. The storey is null while it is not known. */
+interface Pending extends Doc { drawing: Drawing; storey: string | null }
+/** the drawings waiting for the user to say which storey they are of, or which layer is the walls */
+let asking: { list: Pending[]; name: string; source: string; again: boolean } | null = null;
 
-function build(drawing: Drawing, choice: LayerChoice, name: string, source: string) {
-  checks = loadChecks(store, doc!.source);
-  doc!.read = { drawing, choice };
-  const h = readWalls(drawing, choice, checks.given);
-  if (h) return show(h, name, source);
-  askLayer(drawing, name, source, `No walls found on layer ${choice.layers.join(', ')}. A wall needs 2 lines side by side, 65 to 400 mm apart.`);
+const choiceFor = (p: Pending): LayerChoice | null => (p.layer ? { layers: [p.layer], unsure: false } : wallLayers(p.drawing));
+
+/** Builds the house from its drawings, or asks for what is missing. */
+function build(list: Pending[], name: string, source: string, again = false) {
+  list = [...list].sort((a, b) => rank(a.storey!) - rank(b.storey!));
+  const made = list.map((p, i) => {
+    const doc: Doc = { text: p.text, source: p.source, layer: p.layer, read: { drawing: p.drawing, choice: choiceFor(p)! } };
+    const checks = loadChecks(store, p.source);
+    const h = read(doc, checks.given, !i);
+    return h && { ...newLevel(p.storey!, h, doc), checks };
+  });
+  const bad = made.findIndex((l) => !l);
+  if (bad >= 0) {
+    const none = `No walls found on layer ${choiceFor(list[bad])!.layers.join(', ')}${list.length > 1 ? ` in ${list[bad].source}` : ''}. A wall needs 2 lines side by side, 65 to 400 mm apart.`;
+    return askAbout(list, name, source, none, again, list[bad]);
+  }
+  levels = made as Level[];
+  joint = { checks: levels.length > 1 ? loadChecks(store, jointName()) : goodChecks(null), draft: goodChecks(null) };
+  stackLevels();
+  for (const l of levels) l.last = [...lastOpenings(l), ...lastPitches(l)];
+  inLine();
+  show(name, source);
+  if (again) setChanged(true);
 }
 
-function askLayer(drawing: Drawing, name: string, source: string, text: string) {
-  show(null, name, source, 'Which layer has the walls?', text);
-  asking = { drawing, name, source };
-  $<HTMLSelectElement>('layer').replaceChildren(...lineLayers(drawing).map(({ layer, lines }) => new Option(`${layer} (${lines.toLocaleString('en-AU')} ${lines === 1 ? 'line' : 'lines'})`, layer)));
+/** Asks for the storey of each drawing, and for the wall layer where no name tells. */
+function askAbout(list: Pending[], name: string, source: string, text: string, again = false, noWalls: Pending | null = null) {
+  const many = list.length > 1;
+  levels = [];
+  tall = [];
+  show(name, source, many ? 'Which storey is each drawing?' : 'Which layer has the walls?', text);
+  asking = { list, name, source, again };
+  const { names } = nameStoreys(list.map((p) => p.storey));
+  $('layer-rows').replaceChildren(...list.map((p, i) => {
+    const row = document.createElement('div');
+    const pick = (what: string, options: HTMLOptionElement[]) => {
+      const s = document.createElement('select');
+      s.setAttribute('aria-label', `${what} of ${p.source}`);
+      s.dataset.pick = what;
+      s.append(...options);
+      row.append(s);
+      return s;
+    };
+    if (many) {
+      const file = document.createElement('span');
+      file.textContent = file.title = p.source;
+      row.append(file);
+      pick('Storey', [...STOREYS].reverse().map((s) => new Option(`${s.name} - ${s.full}`, s.name, false, s.name === names[i])));
+    }
+    if (!choiceFor(p) || p === noWalls) pick('Wall layer', lineLayers(p.drawing).map(({ layer, lines }) => new Option(`${layer} (${lines.toLocaleString('en-AU')} ${lines === 1 ? 'line' : 'lines'})`, layer, false, layer === p.layer)));
+    return row;
+  }));
+  $('layer-use').textContent = many ? 'Build the house' : 'Use this layer';
   $('layer-form').hidden = false;
 }
 
 $('layer-form').addEventListener('submit', (e) => {
   e.preventDefault();
-  if (!asking || !doc) return;
-  doc.layer = $<HTMLSelectElement>('layer').value;
-  build(asking.drawing, { layers: [doc.layer], unsure: false }, asking.name, asking.source);
+  if (!asking) return;
+  const { list, name, source, again } = asking;
+  const rows = [...$('layer-rows').children];
+  const value = (i: number, what: string) => rows[i].querySelector<HTMLSelectElement>(`[data-pick="${what}"]`)?.value;
+  const next = list.map((p, i): Pending => ({ ...p, storey: value(i, 'Storey') ?? p.storey, layer: value(i, 'Wall layer') ?? p.layer }));
+  const twice = next.find((p, i) => next.some((q, k) => k < i && q.storey === p.storey));
+  if (twice) return void ($('empty-text').textContent = `Two drawings are set to ${twice.storey}. Each storey takes one drawing.`);
+  build(next, name, source, again);
 });
+
+/** A name for the house from the names of its drawings: the words they all start with. */
+function sharedName(names: string[]): string {
+  if (names.length < 2) return names[0];
+  const words = names.map((n) => n.split(/[\s_-]+/));
+  const same = words[0].findIndex((w, i) => words.some((x) => x[i] !== w));
+  return words[0].slice(0, same < 0 ? undefined : same).join(' ') || names[0];
+}
 
 const mayLeave = () => {
   const what = project && changed ? 'The changes to this project' : unsaved ? 'The answers in Warning notes' : null;
   return !what || confirm(`${what} are not saved. Leave them and go on?`);
 };
 
-/** Opens a drawing or a saved project. */
-async function openPicked(f: File, handle: FileHandle | null) {
+/** Opens one drawing, the drawings of all storeys of a house, or a saved project. */
+async function openPicked(files: File[], handle: FileHandle | null) {
   if (!mayLeave()) return;
-  let name = f.name.replace(/(\.hctresid)?\.[^.]+$/i, '');
+  const plain = (f: File) => f.name.replace(/(\.hctresid)?\.[^.]+$/i, '');
+  let name = sharedName(files.map(plain));
+  const source = files.map((f) => f.name).join(', ');
   try {
-    if (/\.dwg$/i.test(f.name)) throw new DrawingError('DWG files cannot be read. In AutoCAD, use Save As and pick DXF, then open that file.');
-    const text = await f.text();
-    const saved = isProject(f.name) ? readProject(text) : null;
-    const drawing = readDxf(saved?.drawing ?? text);
-    if (!drawing.segments.length) throw new DrawingError('This file has no straight lines in its model space.');
-    doc = { text: saved?.drawing ?? text, source: saved?.source ?? f.name, layer: saved?.layer ?? null };
+    const own = files.find((f) => isProject(f.name));
+    if (own && files.length > 1) throw new DrawingError('Open a project by itself, not together with other files.');
+    if (files.some((f) => /\.dwg$/i.test(f.name))) throw new DrawingError('DWG files cannot be read. In AutoCAD, use Save As and pick DXF, then open that file.');
+    const parse = (text: string, from: string) => {
+      const about = files.length > 1 ? `${from}: ` : '';
+      try {
+        const drawing = readDxf(text);
+        if (!drawing.segments.length) throw new DrawingError('This file has no straight lines in its model space.');
+        return drawing;
+      } catch (e) {
+        throw e instanceof DrawingError ? new DrawingError(about + e.message) : e;
+      }
+    };
+    const saved = own ? readProject(await own.text()) : null;
+    let list: Pending[];
+    let sure = true;
+    if (saved) list = saved.drawings.map((d) => ({ text: d.drawing, source: d.source, layer: d.layer, drawing: parse(d.drawing, d.source), storey: d.storey }));
+    else {
+      list = (await Promise.all(files.map(async (f) => ({ f, text: await f.text() })))).map(({ f, text }) => {
+        const drawing = parse(text, f.name);
+        return { text, source: f.name, layer: null, drawing, storey: files.length > 1 ? storeyOf(f.name, drawing) : 'GF' };
+      });
+      sure = nameStoreys(list.map((p) => p.storey)).sure;
+    }
     project = saved && { handle };
     store = localStorage;
     if (saved) {
       name = saved.name;
       const kept = new Map<string, string>();
       store = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => void kept.set(k, v), removeItem: (k) => void kept.delete(k) };
-      saveOpenings(store, doc.source, saved.openings);
-      savePitches(store, doc.source, saved.pitches);
-      saveChecks(store, doc.source, saved.checks);
+      for (const d of saved.drawings) {
+        saveOpenings(store, d.source, d.openings);
+        savePitches(store, d.source, d.pitches);
+        saveChecks(store, d.source, d.checks);
+      }
+      if (saved.drawings.length > 1) saveChecks(store, saved.drawings.map((d) => d.source).join(' + '), saved.joint);
     }
-    const choice = doc.layer ? { layers: [doc.layer], unsure: false } : wallLayers(drawing);
-    if (choice) build(drawing, choice, name, f.name);
-    else askLayer(drawing, name, f.name, 'No layer name in this drawing says it is the walls. Pick it from the list.');
+    const layers = list.every((p) => choiceFor(p));
+    if (sure && layers) build(list, name, source);
+    else askAbout(list, name, source, !sure ? 'The file names and the titles on the drawings do not tell all the storeys. Please check them.' : 'No layer name in this drawing says it is the walls. Pick it from the list.');
   } catch (e) {
     if (!(e instanceof DrawingError)) console.error(e);
-    doc = project = null;
-    show(null, name, f.name, 'This file could not be read', e instanceof DrawingError ? e.message : 'Something went wrong while reading it.');
+    project = null;
+    levels = [];
+    tall = [];
+    show(name, source, files.length > 1 ? 'These files could not be read' : 'This file could not be read', e instanceof DrawingError ? e.message : 'Something went wrong while reading it.');
   }
 }
 
 file.addEventListener('change', () => {
-  const f = file.files?.[0];
+  const picked = [...(file.files ?? [])];
   // cleared so the same file can be picked again
   file.value = '';
-  if (f) openPicked(f, null);
+  if (picked.length) openPicked(picked, null);
 });
 $('sample').addEventListener('click', () => {
   if (!mayLeave()) return;
-  doc = project = null;
+  project = null;
   store = localStorage;
-  show(sampleHouse(), 'Sample house', 'Made up, not from a drawing');
+  levels = [newLevel('GF', sampleHouse())];
+  tall = [];
+  jointNotes = [];
+  joint = { checks: goodChecks(null), draft: goodChecks(null) };
+  show('Sample house', 'Made up, not from a drawing');
 });
 
 all<HTMLInputElement>('[data-show]').forEach((c) => c.addEventListener('change', () => view.show(c.dataset.show as Part, c.checked)));
@@ -1012,13 +1358,13 @@ const distance = $<HTMLInputElement>('section-distance');
 // the cut follows while a sensible number is typed; anything else is put right on leaving the box
 distance.addEventListener('input', () => {
   const v = distance.valueAsNumber;
-  if (!(v >= 0 && v <= Number(distance.max))) return;
+  if (!(v >= Number(distance.min) && v <= Number(distance.max))) return;
   distances[section.plane] = v;
   renderSection();
 });
 distance.addEventListener('change', () => {
   const v = distance.valueAsNumber;
-  if (!Number.isNaN(v)) distances[section.plane] = Math.min(Number(distance.max), Math.max(0, v));
+  if (!Number.isNaN(v)) distances[section.plane] = Math.min(Number(distance.max), Math.max(Number(distance.min), v));
   renderSection();
   distance.value = String(section.distance);
 });
@@ -1045,7 +1391,9 @@ try {
 view.onSelect = (id) => {
   light(null);
   selected = id;
-  const picked = house?.openings?.find((o) => o.id === id);
+  const own = id && house ? partOf(id) : null;
+  if (own) cur = own.level;
+  const picked = own?.level.house.openings?.find((o) => o.id === own.id);
   if (picked) corner = nearestCorner(picked);
   view.select(id);
   renderSelected();
@@ -1058,7 +1406,7 @@ const needHouse = () => {
 };
 const needDrawing = () => {
   needHouse();
-  if (!doc) throw new CommandError('The sample house cannot be saved');
+  if (!hasDrawing()) throw new CommandError('The sample house cannot be saved');
 };
 const plain = (name: string, short: string[], about: string, run: () => string): Command => ({
   name, short, about,
@@ -1166,4 +1514,4 @@ commandLine($('viewport'), [
 ]);
 
 setTab('3d');
-show(null, 'Untitled house', '', 'Open a drawing to rebuild the house', 'Pick the architect\u2019s DXF file, or a project you saved. The file stays on this computer.');
+show('Untitled house', '', 'Open a drawing to rebuild the house', 'Pick the architect\u2019s DXF file, or a project you saved. For more than one storey, pick all their DXF files together. The files stay on this computer.');

@@ -40,6 +40,8 @@ export interface Decided {
   /** a size is a guess, as the drawing does not give it */
   assumed: boolean;
   from: string;
+  /** the head as written, when it is over the top of the wall */
+  full?: number;
   /** not an opening, says the user: wall goes there */
   filled?: boolean;
 }
@@ -340,7 +342,8 @@ export function findOpenings(d: Drawing, walls: Strip[], places: Place[], facing
     if (missed.length) tell(missedOnes.map((x) => out[x.i].place), { text: `Head height not found on an elevation, assumed: ${missed.join(', ')}.` });
   }
   for (const o of out) if (o.head > wallHeight && !o.filled) {
-    tell([o.place], { text: `${title(o)} would be higher than the wall. It stops at the top of the wall.` });
+    tell([o.place], { text: `${title(o)} would be higher than the wall. It stops at the top of the wall.`, stops: true });
+    o.full = o.head;
     o.head = wallHeight;
     o.sill = Math.min(o.sill, wallHeight);
   }

@@ -102,12 +102,13 @@ function link(a: P2[], b: P2[]): P2[] {
   return [...round1(a, i, p), ...round1(b, j, q)];
 }
 
-function slabs(h: House) {
+function slabs(h: House, upper = false) {
   const outlines = footprints(h);
   if (!outlines.length || !h.slabs.length) return [];
   // HCT-ResiD tells the outside walls, which it shows in layers, by one slab only: so houses apart share one
   const own = (id: number, outline: P2[], thickness: number, elevation: number, note: string) => ({ id: `S${id}`, level: 'FFL', thickness, elevation, outline: outline.map(([x, y]): P2 => [round(x), round(y)]), note });
   const outside = outlines.reduce(link);
+  if (upper) return h.slabs.map((x, i) => own(i + 1, x.outline, x.thickness, x.floor + x.level, `${x.timber ? 'timber floor, ' : ''}floor`));
   const lowest = Math.min(...h.slabs.map((x) => x.floor));
   if (h.slabs.some((x) => x.floor !== lowest)) {
     // houses at different levels need slabs of their own, so the shared one is only a thin sheet under them
@@ -251,18 +252,27 @@ function blocksFor(roof: Roof, part: number) {
   return { blocks, area, most: Math.max(0, ...over), share: over.filter((v) => v <= CLOSE).length / (seen.length || 1), bare: 1 - over.length / (seen.length || 1) };
 }
 
-export function toResid(h: House, source: string): { model: object; fit: Fit | null } {
-  const walls = residWalls(h);
+/** One storey of the house, in its place and at its height. The name is null when there is only one. */
+export interface ResidStorey { name: string | null; house: House; floor: number }
+
+/** The storeys lowest first; the one at 0 has the shared slab. */
+export function toResid(storeys: ResidStorey[], source: string): { model: object; fit: Fit | null } {
+  const ground = Math.max(0, storeys.findIndex((s) => s.floor === 0));
+  const [{ house: h }, ...rest] = [storeys[ground], ...storeys.filter((_, i) => i !== ground)];
+  const walls = [storeys[ground], ...rest].flatMap((s) => residWalls(s.house)).map((w, i) => ({ ...w, id: `W${i + 1}` }));
   const cuts = walls.flatMap((w) => w.openings);
-  const roofs = h.roof ? [...new Set(h.roof.part)].map((p) => blocksFor(h.roof!, p)) : [];
+  const roofs = [h, ...rest.map((s) => s.house)].flatMap(({ roof }) => (roof ? [...new Set(roof.part)].map((p) => blocksFor(roof, p)) : []));
   const area = roofs.reduce((sum, r) => sum + r.area, 0) || 1;
   const mean = (of: 'share' | 'bare') => roofs.reduce((sum, r) => sum + r[of] * r.area, 0) / area;
   const fit = roofs.length ? { most: Math.round(Math.max(...roofs.map((r) => r.most))), share: mean('share'), bare: mean('bare'), blocks: roofs.reduce((sum, r) => sum + r.blocks.length, 0) } : null;
   const mm = (v: number) => Math.round(v).toLocaleString('en-AU');
   const model = {
     schema: 'hct-resid/grey-model@0.1', generator: 'Wall and Roof', units: 'mm', source: { plan: source, elevations: [] },
-    levels: [{ name: 'FFL', rl: 0, elevation: 0 }, { name: 'Ceiling', rl: h.wallHeight / 1000, elevation: h.wallHeight }],
-    walls, columns: [], slabs: slabs(h), roofs: roofs.flatMap((r) => r.blocks).map((b, i) => ({ id: `R${i + 1}`, ...b })), labels: [],
+    levels: storeys.flatMap(({ name, house, floor }) => [
+      { name: name && floor ? `FFL ${name}` : 'FFL', rl: floor / 1000, elevation: floor, ...(name ? { storey: name } : {}) },
+      { name: name && floor ? `Ceiling ${name}` : 'Ceiling', rl: (floor + house.wallHeight) / 1000, elevation: floor + house.wallHeight },
+    ]),
+    walls, columns: [], slabs: [...slabs(h), ...rest.flatMap((s) => slabs(s.house, true).map((x) => ({ ...x, level: `FFL ${s.name}` })))].map((x, i) => ({ ...x, id: `S${i + 1}` })), roofs: roofs.flatMap((r) => r.blocks).map((b, i) => ({ id: `R${i + 1}`, ...b })), labels: [],
     import_report: {
       counts: { walls: walls.length, openings: cuts.length, doors: cuts.filter((c) => c.kind === 'door').length, windows: cuts.filter((c) => c.kind === 'window').length, columns: 0 },
       stripped: { blocks: 0, entities_on_ignored_layers: 0, top_blocks: [] }, views: [],

@@ -780,12 +780,12 @@ export function readWalls(d: Drawing, choice: LayerChoice, given: Given = {}): H
       return toLeaf(w, s, near, far, 0, height);
     });
   };
-  const openings = decided.map(({ place, kind, shown: name, sill, head, assumed, from }, i): Opening => {
+  const openings = decided.map(({ place, kind, shown: name, sill, head, assumed, from, full }, i): Opening => {
     const w = order[place.wall];
     const solid = solidIn(place);
     const label = { window: 'Window', door: 'Door', doorway: 'Doorway', gap: 'Gap' }[kind];
     const id = `${label} ${name ?? (unnamed[kind] = (unnamed[kind] ?? 0) + 1)}`;
-    return { id: decided.slice(0, i).some((o) => name && o.shown === name) ? `${id} (${i + 1})` : id, kind, name, width: place.t1 - place.t0, sill, head, assumed, from, solid, leaves: wallAround(solid, sill, head),
+    return { id: decided.slice(0, i).some((o) => name && o.shown === name) ? `${id} (${i + 1})` : id, kind, name, width: place.t1 - place.t0, sill, head, assumed, from, full, solid, leaves: wallAround(solid, sill, head),
       wall: `Wall ${place.wall + 1}`, within: place.as !== 'gap', u: w.dir.u, sides: [beside(place, 0), beside(place, 1)], shift: 0, filler: [] };
   });
   const cutsIn = (w: Found) => decided.filter((o) => o.place.as !== 'gap' && order[o.place.wall] === w).map((o) => o.place);
@@ -854,7 +854,7 @@ export function readWalls(d: Drawing, choice: LayerChoice, given: Given = {}): H
   if (roof) setRoofFloors(roof, floorAt, notes);
 
   return {
-    length: size[0], width: size[1], walls, openings, roof, slabs,
+    length: size[0], width: size[1], walls, openings, roof, slabs, origin: [x0 * unit, y0 * unit],
     wallHeight: height, heightAssumed: read === null && given.wallHeight === undefined, top: roof ? roofTop(roof) : height + Math.max(0, ...walls.map((w) => w.floor)), notes,
   };
 }

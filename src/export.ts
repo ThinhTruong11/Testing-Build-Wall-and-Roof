@@ -53,6 +53,22 @@ export function planLines(h: House): PlanLine[] {
   return parts.flatMap(([layer, lines]) => tidy(lines).map(([a, b]) => ({ layer, a, b })));
 }
 
+/** mm between the plans of two storeys, side by side */
+const APART = 5000;
+/** The plans of all storeys beside each other, in the order given. */
+export function plansBeside(houses: House[]): PlanLine[] {
+  let next = 0;
+  return houses.flatMap((h, i) => {
+    const lines = planLines(h);
+    if (houses.length < 2 || !lines.length) return lines;
+    const xs = lines.flatMap((l) => [l.a[0], l.b[0]]);
+    const [least, most] = [xs.reduce((a, b) => Math.min(a, b)), xs.reduce((a, b) => Math.max(a, b))];
+    const by = i ? next - least : 0;
+    next = most + by + APART;
+    return lines.map((l): PlanLine => ({ ...l, a: [l.a[0] + by, l.a[1]], b: [l.b[0] + by, l.b[1]] }));
+  });
+}
+
 /** A plain DXF (release 12) that any CAD program opens. */
 export function toDxf(lines: PlanLine[]): string {
   const n = (v: number) => String(Number(v.toFixed(4)) || 0);

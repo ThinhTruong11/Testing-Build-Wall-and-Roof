@@ -1,4 +1,4 @@
-// The floor plan as a one-page PDF at A3, drawn to the largest usual scale that fits.
+// The floor plan as a PDF at A3, a page for each storey, drawn to the largest usual scale that fits.
 import { acrossWall, type House, type P2 } from './house.ts';
 import { LAYERS, outline, planLines } from './export.ts';
 
@@ -11,7 +11,7 @@ const [EDGE, FOOT] = [15, 28];
 /** Letters the PDF's own font has: marks come off the others, so a Vietnamese name can still be read. */
 const plainText = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\u0111/g, 'd').replace(/\u0110/g, 'D').replace(/[^ -~]/g, '?').replace(/[\\()]/g, '\\$&');
 
-export function planPdf(h: House, name: string): string {
+function planPage(h: House, name: string, plan: string): { w: number; t: number; page: string } {
   const lines = planLines(h).filter((l) => l.layer !== LAYERS.roof);
   const all = lines.flatMap((l) => [l.a, l.b]);
   const span = (k: 0 | 1) => all.reduce(([lo, hi], p) => [Math.min(lo, p[k]), Math.max(hi, p[k])], [Infinity, -Infinity]);
@@ -33,14 +33,23 @@ export function planPdf(h: House, name: string): string {
     '1 J 1 j 0.35 w 0.55 0.6 0.63 RG', ...draw(LAYERS.slab),
     '0.5 w 0.16 0.48 0.66 RG', ...draw(LAYERS.opening),
     '0.7 w 0.11 0.15 0.17 RG', ...draw(LAYERS.wall),
-    '0.11 0.15 0.17 rg', words(14, 16, name), words(9, 10, `Floor plan, scale 1:${scale} at A3. For layout only. Nothing here is design checked.`),
+    '0.11 0.15 0.17 rg', words(14, 16, name), words(9, 10, `${plan}, scale 1:${scale} at A3. For layout only. Nothing here is design checked.`),
   ].join('\n');
+  return { w, t, page };
+}
+
+/** plan: what the page is called, such as Ground floor plan */
+export function planPdf(storeys: { house: House; plan: string }[], name: string): string {
+  const pages = storeys.map((s) => planPage(s.house, name, s.plan));
+  const n = (v: number) => String(Number(v.toFixed(3)) || 0);
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
-    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${n(w * PT)} ${n(t * PT)}] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>`,
-    `<< /Length ${page.length} >>\nstream\n${page}\nendstream`,
+    `<< /Type /Pages /Kids [${pages.map((_, i) => `${4 + 2 * i} 0 R`).join(' ')}] /Count ${pages.length} >>`,
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
+    ...pages.flatMap(({ w, t, page }, i) => [
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${n(w * PT)} ${n(t * PT)}] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + 2 * i} 0 R >>`,
+      `<< /Length ${page.length} >>\nstream\n${page}\nendstream`,
+    ]),
   ];
   // all of it is plain ASCII, so a letter is a byte
   let text = '%PDF-1.4\n';
